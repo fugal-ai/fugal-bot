@@ -238,7 +238,14 @@ def boot_text(system, results):
         return system
     for r in results:
         if "bootread" in (r.get("tool_call_id") or ""):
-            return text_of(r.get("content"))
+            raw = text_of(r.get("content"))
+            # Hermes's read_file answers JSON whose "content" numbers every line ("    13|text");
+            # a model copies the text, not those numbers.
+            try:
+                raw = json.loads(raw).get("content", raw)
+            except (ValueError, AttributeError):
+                raw = raw.replace("\\n", "\n")
+            return re.sub(r"(?m)^\s*\d+\|", "", raw)
     return ""
 
 

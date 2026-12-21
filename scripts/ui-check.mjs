@@ -269,7 +269,10 @@ async function main() {
   const u = new URL(BASE);
 
   // The proxy's Origin rule (DESIGN §5.4 step 3), before anything reaches Hermes.
-  const same = await originProbe(cookie, SSO ? BOT : u.origin);
+  // The probe calls BASE (the proxy itself, not the TLS edge in front of it in hosted mode), so
+  // "same origin" is BASE's own origin; the bot's public origin there is a cross-origin request
+  // to this address, which the proxy rightly refuses (Step 4 room).
+  const same = await originProbe(cookie, u.origin);
   const none = await originProbe(cookie, "");
   const other = await originProbe(cookie, "https://evil.example");
   console.log(`      /api/auth/me with the gate cookie: same origin -> ${same}, no Origin -> ${none}, https://evil.example -> ${other}`);
