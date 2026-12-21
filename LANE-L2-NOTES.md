@@ -19,12 +19,19 @@ For the other lanes and the merge. Not a doc for the repo: delete at merge.
 ## The token (DESIGN §2, §5.2)
 
 `volume-init`, every start, as root with CHOWN/DAC_OVERRIDE/FOWNER, idempotent:
-- `<data>/hermes-auth/` 1000:1000 0700 (new), beside `home/`, `proxy/`, `modelproxy/` as before.
-- `<data>/proxy/hermes.token`: kept if it holds exactly 43 URL-safe characters; else a new one
-  (`head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'`, checked, then `mv`). 1001:1001 0400.
-- `<data>/hermes-auth/hermes.token`: copied from it every start (temp file + `mv`). 1000:1000 0400.
+- `<data>/hermes-auth/` root:1000 0750 (new; the bot reads, nobody but root writes), beside
+  `home/`, `proxy/`, `modelproxy/` as before.
+- `<data>/proxy/hermes.token`: kept if it is a regular file (not a link) holding exactly 43 URL-safe
+  characters; else a new one (`head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'`, checked).
+  1001:1001 0400.
+- `<data>/hermes-auth/hermes.token`: the same value every start. 1000:1000 0400.
+- `proxy/` is writable by the proxy's user, so nothing there is followed: the old token is read via
+  `cp -P` into a root-only `/v/.volume-init`, both new files are owned/moded there, a link or folder
+  at either target is removed, then each is renamed into place; stale `*.new` files are removed first;
+  the work folder is removed at the end.
 - Logs only "made a new sign-in token", never the value. Tested locally (outside Docker, `chown`
-  stubbed): first run makes it, second keeps it, a malformed one is replaced, both copies equal.
+  stubbed): first run makes it, second keeps it, a malformed one is replaced, both copies equal, a
+  link to another file is replaced without touching that file, a link to a folder is replaced.
 
 ## For L1 (image, entrypoint, renderer, healthcheck)
 
@@ -46,6 +53,17 @@ For the other lanes and the merge. Not a doc for the repo: delete at merge.
    `./.hermes/webapp/session-token` from backups (Hermes recreates it). **L4:** "token in no file under
    `DATA_DIR/home`" must grep for our value, not for any file named `session-token`.
 
+5. **`ENABLE_OPENAI_API=false` (D6):** compose cannot pick a bind by that value, so the renderer
+   should: api_server on `127.0.0.1` when it is `false` (it still serves `/health` for the
+   health and running checks; the proxy answers `/v1/*` with 404 anyway), else on `API_BIND`. The
+   healthcheck and L3's running check then follow the same rule.
+
+## For L4 (SECURITY-NOTES.md)
+
+State it plainly: the agent (uid 1000) can read `/run/hermes-auth/hermes.token` and reach its own
+Webapp and API (127.0.0.1:9120 in both layouts, the api_server bind), so it can call its own UI and
+API. Acceptable under T4b (the container is the boundary; it is the owner's own agent), but true.
+
 ## For L4 (tests)
 
 All six L2 items in LANE-L4-NOTES.md are met as written. Extra behaviour to test:
@@ -54,7 +72,18 @@ All six L2 items in LANE-L4-NOTES.md are met as written. Extra behaviour to test
 - `/v1/*`: the browser's Origin (after the same-origin check) is removed, because api_server answers
   403 to any Origin not on its own CORS list (`H:gateway/platforms/api_server.py:614-626`).
 - No `Set-Cookie` from Hermes reaches the browser on agent routes (`header_down -Set-Cookie`).
-- `/api/ws`: the 101 names `hermes-gateway-v1` only when the browser offered it.
+- `/api/ws`: the 101 names `hermes-gateway-v1` only when the browser offered it. Only real upgrades
+  (`Upgrade: websocket`) are rewritten, and the client's `ticket`, `internal` and `token` query
+  parameters are removed first.
+- With the gate cookie, `Sec-Fetch-Site: same-site` (or `cross-site`) on `/api/*` or `/v1/*` → 403,
+  also for a `Sec-Fetch-Mode: navigate` GET; `/` and `/desktop/` still open with `same-site`.
+
+Why that rule is safe for real flows (checked): fugalai.com opens the bot by POSTing its one-time
+token to `/_gate/sso` (outside the guarded routes) with `next` = `/` or `/desktop/` only
+(`fugal-web:src/scripts/bot.ts:1175,1180`, `src/pages/bot.astro:552`); the frame then lands on `/`
+or `/desktop/` (same-site navigation, allowed) and the Webapp's own requests are same-origin. No
+flow sends a same-site request to `/api/*` or `/v1/*`. The gate already refused every other foreign
+non-navigation request (`gate/gate.py:358-377`).
 
 ## Spike-dependent choices (DESIGN §9)
 
@@ -82,9 +111,11 @@ working proxy (`hermes-spike/spike/proxy/entrypoint.sh`, in progress) and the He
    Not an `.env` key: set it in the proxy's `environment:` only to test. The auth-plugin fallback is
    not prepared: it would need L1's plugin and would trust `X-Forwarded-User` from `PROXY_IP`, which
    on Cathedral is 127.0.0.1 (any local process): weaker than the token.
-4. Caddy syntax not validated: no `caddy` binary here (none installed, none pulled). The new forms
+4. Caddy syntax not validated: no `caddy` binary here (none installed, none pulled). Most new forms
    (`header Origin *`, `rewrite * {path}?{query}&token=…`, a response `header` before
-   `request_header -Sec-WebSocket-Protocol`) are the spike proxy's. Rendered with a stub `caddy`
+   `request_header -Sec-WebSocket-Protocol`) are the spike proxy's. Two are not proven anywhere yet:
+   the `uri query { -ticket -internal -token }` block (Caddy ≥ 2.8) and `header_regexp` with a quoted
+   pattern; check them first if the proxy refuses its config in the Step 4 room. Rendered with a stub `caddy`
    and read by eye; `sh -n` clean; the four compose files parse (with `!override`/`!reset`).
 5. If the Webapp builds absolute URLs from `webapp.public_url` (`https://bot.invalid`), the browser
    would call that name. Not seen in the source read; the spike's browser test settles it.
