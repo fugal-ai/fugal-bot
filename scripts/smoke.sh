@@ -280,6 +280,13 @@ check "D18 webapp-origin: a same-origin request passes (got $code)" test "$code"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $(gate_cookie)hermes_session_at=stale; hermes_session_rt=stale" \
   -H 'Authorization: Bearer not-the-token' -H 'X-Hermes-Session-Token: not-the-token' "$BASE/api/auth/me")
 check "D18 webapp-stale-cookie: a client's own Authorization, session-token header and stale Hermes cookies are replaced by the proxy (got $code)" test "$code" = 200
+for p in /api/skills/hub/install /api/hermes/update /api/dashboard/agent-plugins/install /api/local-models/runtime/install \
+         /api/messaging/telegram/onboarding/x/apply /api/tools/toolsets/browser/post-setup; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}' "$BASE$p")
+  check "D8 no-installs: POST $p is refused at the proxy (got $code)" test "$code" = 403
+done
+code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X PUT -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}' "$BASE/api/messaging/platforms/telegram")
+check "D8 no-installs: saving messaging credentials from the Webapp is refused at the proxy (got $code)" test "$code" = 403
 rm -f "$JAR.h" "$JAR.b"
 
 step "D18 chat-api: a model reply through the agent API and the model proxy ($BRAIN brain, model $(envval MODEL_NAME)) + token counters"

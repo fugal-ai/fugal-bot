@@ -213,6 +213,23 @@ ${SITE} {
 			header_regexp Sec-Fetch-Site "^(cross-site|same-site)\$"
 		}
 		respond @foreignApi "cross-site request refused" 403
+		# The Webapp's buttons that install, update or fetch outside code (skill
+		# hub, plugin and connector catalogs, Hermes's own updater, local model
+		# runtimes and downloads, tool and memory-provider installers), and its
+		# messaging setup pages, which write credentials into ~/.hermes/.env (moved
+		# aside at the next start anyway). Refused for every method: the bot runs
+		# only the code in its image. Paths as in Hermes v1.0.4
+		# (hermes_cli/web_routers/); check them again on every Hermes bump.
+		@agentInstall path_regexp ^/api/(skills/hub/(install|uninstall|update|updates|search|preview|scan)|dashboard/agent-plugins/(install|update-all|activate|.+/update)|dashboard/plugins/auto-update|desktop-plugins/(adopt|reconcile)|mcp/catalog/install|messaging/catalog/[^/]+/install|messaging/(telegram|whatsapp)/onboarding(/.*)?|local-models/(runtime/install|download|download/.*|download-browsed|quickstart)|hermes/update(/.*)?|memory/providers/[^/]+/setup|tools/toolsets/[^/]+/post-setup)/?\$
+		respond @agentInstall "not available in Fugal Bot" 403
+		# Saving a messaging platform's settings writes its credentials into
+		# ~/.hermes/.env; switching a tool set on starts its installer if one is
+		# missing. Reading them stays open.
+		@agentSetupWrite {
+			method PUT POST PATCH DELETE
+			path_regexp ^/api/(messaging/platforms/[^/]+|tools/toolsets/[^/]+)/?\$
+		}
+		respond @agentSetupWrite "not available in Fugal Bot" 403
 		@sameOrigin expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
 		request_header @sameOrigin Origin "${UI_ORIGIN}"
 		# The bot's desktop (noVNC + websocket), watch and take over.
