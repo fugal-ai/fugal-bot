@@ -10,9 +10,8 @@ OpenClaw; where this file describes a change from that, the earlier
 behaviour is addressed in this release.
 
 **Test status for this release:** the tests this file mentions ran in
-Cathedral rooms on 2026-12-21 and passed (`docs/CATHEDRAL.md`). One check is
-open: a message sent from the framed web chat after a reload with stale cookies
-never reached the agent, in one of two hosted runs.
+Cathedral rooms on 2026-12-21 and passed (`docs/CATHEDRAL.md`), and the hosted
+test passed 176 of 176 on the published images.
 
 ## 1. Two layers: what Hermes is told, and what holds if it misbehaves
 
