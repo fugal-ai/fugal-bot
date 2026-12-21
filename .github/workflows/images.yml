@@ -73,6 +73,12 @@ jobs:
       - name: Unit tests (Webapp sidebar style)
         run: python3 -I bot/test_webapp_hide_entries.py
 
+      # Stdlib only, no network: where report and watch jobs deliver (Telegram or Bot Chat),
+      # against a stand-in job store. Its checks against Hermes's own job store need Hermes's
+      # source and are skipped here (FUGAL_HERMES_SRC, FUGAL_HERMES_PYTHON).
+      - name: Unit tests (report delivery)
+        run: python3 -I bot/test_report_delivery.py
+
       # The proxy's Caddyfile in the pinned Caddy image, --network none: valid in four
       # modes, and the refused Webapp routes get 403 with stub upstreams.
       - name: Unit tests (proxy rules)
