@@ -186,7 +186,8 @@ house rules tell it never to save secrets. Details: `SECURITY-NOTES.md`,
 ## Name, look and first conversation
 
 Branding is by configuration only: the bot's name, emoji and tone are in its
-starter files; Hermes's own web chat is not patched.
+starter files. Hermes's own web chat is not patched, except for one style rule
+added at build time that hides two sidebar entries (`UPSTREAM.md`, "What we add").
 
 All optional; leave them unset and the bot behaves as before.
 

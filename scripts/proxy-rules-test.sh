@@ -147,6 +147,57 @@ block POST /api/providers/oauth/nous/submit
 block POST /api/providers/oauth/nous/st%61rt
 pass GET /api/providers/oauth
 pass GET /api/providers/oauth/nous/poll/s1
+block DELETE /api/providers/oauth/nous
+block DELETE /api/providers/oauth/sessions/s1
+block DELETE /api/providers/oauth/nous/accounts/e1
+pass GET /api/providers/oauth/nous/accounts
+pass GET /api/providers/oauth/nous/handoff
+# the model picker and the shared-metrics consent: write methods only
+block POST /api/model/set
+block POST /api/model/set/
+block POST /api/model/s%65t
+pass GET /api/model/info
+pass GET /api/model/options
+block PUT /api/shared-metrics/consent
+block PUT /api/shared-metrics/consent/
+block PUT /api/shared-metrics/c%6Fnsent
+pass GET /api/shared-metrics/consent
+# local models, the messaging relay and platform tests, gateway connections, web access:
+# write methods only
+block POST /api/local-models/sideload
+block POST /api/local-models/server
+block POST /api/local-models/activate
+block POST /api/local-models/eject
+block POST /api/local-models/download/pause
+block DELETE /api/local-models/models/m1
+block POST /api/local-m%6Fdels/sideload
+pass GET /api/local-models/status
+pass GET /api/local-models/hardware
+pass GET /api/local-models/catalog
+pass GET /api/local-models/jobs
+pass GET /api/local-models/search?q=qwen
+block POST /api/messaging/platforms/telegram/test
+block POST /api/messaging/relay/telegram/link
+block DELETE /api/messaging/relay/telegram/accounts/42
+block POST /api/messaging/r%65lay/telegram/link
+pass GET /api/messaging/relay
+pass GET /api/messaging/relay/link/abc
+pass GET /api/messaging/platforms/signature
+block POST /api/gateway-connections
+block DELETE /api/gateway-connections/c1
+block POST /api/gateway-connections/launch-mode
+block POST /api/gateway-connections/last-used
+block POST /api/gateway-connections/c1/primary
+block POST /api/gateway-connections/c1/test
+block POST /api/gateway-connections/c1/oauth/start
+block POST /api/gateway-connections/c1/ssh
+block POST /api/gateway-c%6Fnnections/c1/test
+pass GET /api/gateway-connections/c1/oauth
+pass GET /api/gateway-connections/c1/ssh
+block POST /api/webapp-access/start
+block POST /api/webapp-access/stop
+block POST /api/webapp-access/restart
+pass GET /api/webapp-access/status
 block POST /api/credentials/pool
 block DELETE /api/credentials/pool/openrouter/1
 pass GET /api/credentials/pool
@@ -220,6 +271,12 @@ pass GET /api/mcpx
 pass GET /api/pairings-help
 pass GET /api/cloudy
 pass POST /api/ops/importer
+pass POST /api/model/settings
+pass POST /api/messaging/relayed
+pass POST /api/local-modelsx
+pass POST /api/gateway-connectionsx
+pass PUT /api/model/moa
+pass PUT /api/curator/paused
 pass GET /
 CASES
 

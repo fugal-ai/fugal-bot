@@ -230,12 +230,16 @@ ${SITE} {
 		# (hermes_cli/web_routers/); check them again on every Hermes bump.
 		@agentInstall path_regexp ^/api/(skills/hub/(install|uninstall|update|updates|search|preview|scan)|dashboard/agent-plugins/(install|update-all|activate|.+/update)|dashboard/plugins/auto-update|desktop-plugins/(adopt|reconcile)|mcp/catalog/install|messaging/catalog/[^/]+/install|messaging/(telegram|whatsapp)/onboarding(/.*)?|local-models/(runtime/install|download|download/.*|download-browsed|quickstart)|hermes/update(/.*)?|memory/providers/[^/]+/setup|tools/toolsets/[^/]+/post-setup)/?\$
 		respond @agentInstall "not available in Fugal Bot" 403
-		# Saving a messaging platform's settings writes its credentials into
-		# ~/.hermes/.env; switching a tool set on starts its installer if one is
-		# missing. Reading them stays open.
+		# Saving or testing a messaging platform's settings writes its credentials
+		# into ~/.hermes/.env, and the messaging relay links accounts through Nous
+		# (Telegram comes from the controller); switching a tool set on starts its
+		# installer if one is missing; local models (sideloading multi-GB files,
+		# starting a model server) have no place in a no-GPU room; the
+		# Connections view (other gateways, remote access) is hidden and its
+		# writes reach outside the room. Reading them stays open.
 		@agentSetupWrite {
 			method PUT POST PATCH DELETE
-			path_regexp ^/api/(messaging/platforms/[^/]+|tools/toolsets/[^/]+)/?\$
+			path_regexp ^/api/(messaging/(platforms|relay)(/.*)?|tools/toolsets/[^/]+|local-models(/.*)?|gateway-connections(/.*)?|webapp-access(/.*)?)/?\$
 		}
 		respond @agentSetupWrite "not available in Fugal Bot" 403
 		# Settings that save into ~/.hermes/.env or auth.json: API keys, a tool
@@ -247,10 +251,13 @@ ${SITE} {
 		# server's command can fetch and run outside code; a reviewed list comes
 		# later, by config. And the raw config editor (it can write anything,
 		# MCP servers included; the Managed Scope drops those on save anyway).
+		# Also the model picker (it saves keys to .env and switches the provider
+		# away from the controller's model; the model is chosen on the site) and
+		# the shared-metrics consent (it would turn on uploads to Nous).
 		# Reading stays open: the pages render.
 		@agentSettingsWrite {
 			method PUT POST PATCH DELETE
-			path_regexp ^/api/(env|config/raw|tools/toolsets/[^/]+/env|memory/providers/[^/]+/config|providers/custom-endpoints(/[^/]+)?|providers/oauth/[^/]+/(start|submit)|credentials/pool(/.*)?|mcp(/.*)?)/?\$
+			path_regexp ^/api/(env|config/raw|tools/toolsets/[^/]+/env|memory/providers/[^/]+/config|providers/custom-endpoints(/[^/]+)?|providers/oauth(/.*)?|credentials/pool(/.*)?|mcp(/.*)?|model/set|shared-metrics/consent)/?\$
 		}
 		respond @agentSettingsWrite "not available in Fugal Bot" 403
 		# Every method: Nous cloud machines and agents; messaging DM pairing (off
