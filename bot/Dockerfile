@@ -111,7 +111,8 @@ RUN if getent passwd 1000 >/dev/null || getent group 1000 >/dev/null; then \
  && groupadd -g 1000 node \
  && useradd -u 1000 -g 1000 -d /home/node -s /bin/bash -M node \
  && install -d -o 1000 -g 1000 -m 0700 /home/node \
- && install -d -m 1777 /tmp/.X11-unix
+ && install -d -m 1777 /tmp/.X11-unix \
+ && rm -rf /tmp/hermes-runtime /tmp/node-compile-cache /tmp/uv-*.lock
 
 # Managed Scope: root-owned, read-only to the bot. config.yaml (locks) and .env
 # (variables Hermes applies last, over the process environment and ~/.hermes/.env:
