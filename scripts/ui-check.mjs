@@ -171,8 +171,22 @@ async function openFramed(context, page) {
     pass("hosted: a frame without a session stays on the bot, shows \"Signing you in\" and tells the page around it (one message, from the bot's origin)");
   } else fail("hosted: a frame without a session did not report auth-required to the page around it");
 
+  const seen = [];
+  page.on("console", (m) => seen.push(`${m.type()}: ${m.text()}`.slice(0, 300)));
+  page.on("pageerror", (e) => seen.push(`pageerror: ${String(e).slice(0, 300)}`));
+  page.on("requestfailed", (r) => seen.push(`requestfailed: ${r.url().slice(0, 160)} ${r.failure() ? r.failure().errorText : ""}`));
+  page.on("response", (r) => { if (r.status() >= 400) seen.push(`http ${r.status()}: ${r.url().slice(0, 160)}`); });
   await postToken(page, "/");
-  await frame.locator(COMPOSER).first().waitFor({ state: "visible", timeout: 60000 });
+  try {
+    await frame.locator(COMPOSER).first().waitFor({ state: "visible", timeout: 60000 });
+  } catch (e) {
+    // Say what the frame shows instead, so the failure explains itself (Step 4 room).
+    const f = page.frame({ name: "fugalbot" }) || frame;
+    const text = await f.locator("body").innerText().catch((x) => `(no body: ${x.message})`);
+    console.log(`      framed chat did not open; frame at ${f.url()}; it shows: ${JSON.stringify(text.slice(0, 600))}`);
+    for (const line of seen.slice(-25)) console.log(`      ${line}`);
+    throw e;
+  }
   pass("hosted: the token posted into the frame signs it in and the chat opens there");
 
   const mine = (await context.cookies(BOT)).filter((c) => c.name === COOKIE);
