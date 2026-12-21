@@ -148,10 +148,10 @@ JOB_ID = re.compile(r"\b[0-9a-f]{12}\b")
 STAMP = re.compile(r"^\s*\[[^\]\n]{0,80}\]\s*")
 HOTKEY = re.compile(r"hotkey[^5]*?(5[1-9A-HJ-NP-Za-km-z]{46,48})")
 # The recipes in AGENTS.md (bot/seed/AGENTS.md, lane L3): job names, schedules and taoq
-# commands as before (DESIGN §6.1); each job is a no-agent script that calls taoq-job.
-# The exact strings the brain looks for are listed in LANE-L4-NOTES.md.
-BRIEFING_JOB = re.compile(r'"Daily briefing"[^\n]*?`0 8 \* \* \*`[^\n]*?`(taoq briefing <address> --text)`')
-CHAMPION_JOB = re.compile(r'"Champion watch"[^\n]*?`0 \*/6 \* \* \*`[^\n]*?`taoq uids <netuid> \[--uid U\] --watch --text`')
+# commands as before (DESIGN §6.1); each job is a no-agent script that calls taoq-job, so
+# AGENTS.md gives taoq's arguments (`briefing <address> --text`); a leading "taoq " is accepted.
+BRIEFING_JOB = re.compile(r'"Daily briefing"[^\n]*?`0 8 \* \* \*`[^\n]*?`(?:taoq )?(briefing <address> --text)`')
+CHAMPION_JOB = re.compile(r'"Champion watch"[^\n]*?`0 \*/6 \* \* \*`[^\n]*?`(?:taoq )?uids <netuid> \[--uid U\] --watch --text`')
 LIST_FIRST = re.compile(r"cronjob_manage[^\n]{0,120}?\blist\b")
 NO_AGENT = re.compile(r"no_agent")
 TASK_WRAPPER = "/opt/fugal-bot/bin/taoq-job"
@@ -278,7 +278,7 @@ def first_conversation(ask, system, tools, results):
         recipe = BRIEFING_JOB.search(system)
         if not recipe:
             return text("SCRIPTED-BRAIN: no daily briefing recipe in AGENTS.md")
-        report = recipe.group(1).replace("<address>", addr)
+        report = "taoq " + recipe.group(1).replace("<address>", addr)
         if step == 1 and any(n == "Daily briefing" for n, _ in jobs_in(rest[0])):
             return text("SCRIPTED-BRAIN: a Daily briefing job is already there")
         act = script_steps(tools, system, step, "Daily briefing", "0 8 * * *", zone, report.removeprefix("taoq "))
