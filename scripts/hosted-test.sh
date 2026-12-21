@@ -412,7 +412,7 @@ check "D18 health: api_server /health says \"status\": \"ok\", the Webapp's /api
   bash -c '[[ "$0" == *"\"status\": \"ok\""* || "$0" == *"\"status\":\"ok\""* ]] && [ "$1" = 200 ]' \
   "$(bot_sh 'curl -fsS -m 5 http://127.0.0.1:8642/health' 2>&1)" "$(bot_sh 'curl -s -o /dev/null -w "%{http_code}" -m 5 http://127.0.0.1:9120/api/status' 2>&1)"
 layout=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" hermes-auth home proxy modelproxy 2>&1' | tr '\n' ' ')
-check "DATA_DIR layout: $layout" test "$layout" = "hermes-auth 1000:1000 700 home 1000:1000 700 proxy 1001:1001 700 modelproxy 1002:1002 700 "
+check "DATA_DIR layout: $layout" test "$layout" = "hermes-auth 0:1000 750 home 1000:1000 700 proxy 1001:1001 700 modelproxy 1002:1002 700 "
 toks=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" proxy/hermes.token hermes-auth/hermes.token 2>&1 | tr "\n" " "; cmp -s proxy/hermes.token hermes-auth/hermes.token && echo same; grep -c -E "^[A-Za-z0-9_-]{43}$" proxy/hermes.token')
 check "the sign-in token (DESIGN §2): two copies, 0400, the proxy's and the bot's user, the same 43-character value ($toks)" \
   test "$toks" = "proxy/hermes.token 1001:1001 400 hermes-auth/hermes.token 1000:1000 400 same

@@ -54,6 +54,25 @@ jobs:
       - name: Unit tests (chain tool, taoq)
         run: python3 -I bot/tools/test_taoq.py
 
+      # The Hermes config renderer and the Managed Scope file (PyYAML, from
+      # Ubuntu's own archive when the runner lacks it). Its checks against
+      # Hermes's own code are skipped here; they run inside the image
+      # (FUGAL_HERMES_SRC=/opt/hermes FUGAL_HERMES_PYTHON=/opt/hermes/.venv/bin/python).
+      - name: Unit tests (Hermes config renderer)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+          python3 -I bot/test_render_config.py
+
+      # Stdlib only, no network: the no-agent job wrapper and the OpenClaw migrator.
+      - name: Unit tests (taoq-job, OpenClaw migrator)
+        run: |
+          python3 -I bot/test_taoq_job.py
+          python3 -I bot/test_migrate_openclaw.py
+
+      # python3, curl, GNU tar; a stand-in for age when the runner has none.
+      - name: Unit tests (backup and restore)
+        run: bash bot/test_backup_restore.sh
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
