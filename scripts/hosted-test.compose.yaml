@@ -29,10 +29,10 @@ services:
       network: default   # test host: never build with the host network
     depends_on: [netns]
     # The room's limit (the controller's FB_BOT_MEM_LIMIT default, BOT_MEM_LIMIT
-    # in the .env this test writes). With 2560m, OpenClaw v2026.11.7 plus the
-    # bot's browser peaked at 2.52 GB (94%), and one run lost its shell child
-    # and then the gateway itself mid-turn. hosted-test.sh reports the peak
-    # and fails on any OOM kill or gateway restart.
+    # in the .env this test writes). Earlier releases (OpenClaw) peaked at
+    # 2.52 GB of 2560m with the bot's browser; the Hermes figure comes from the
+    # Step 4 rehearsal. hosted-test.sh reports the peak and fails on any OOM
+    # kill or agent restart (D18 memory).
     mem_limit: 4g
     environment:
       # Test only: the Telegram channel's Bot API is the "telegram" stub below,

@@ -1,9 +1,10 @@
 """TEST ONLY: a stand-in Telegram Bot API for scripts/hosted-test.sh.
 
-The bot's Telegram channel talks to it instead of api.telegram.org when
-render-config sets channels.telegram.apiRoot (TELEGRAM_API_ROOT, which only the
-hosted-test overlay sets, to http://127.0.0.1:<port>). It answers the Bot API
-the way Telegram does for a private chat, enough for OpenClaw's long polling
+The bot's Telegram adapter talks to it instead of api.telegram.org when the
+renderer sets telegram.extra.base_url (from TELEGRAM_API_ROOT, which only the
+hosted-test overlay sets, to http://127.0.0.1:<port>; Hermes adds the /bot path
+to a bare URL, H:plugins/platforms/telegram/telegram_network.py:621). It answers
+the Bot API the way Telegram does for a private chat, enough for long polling
 and replies:
 
   /bot<token>/getMe          the bot
