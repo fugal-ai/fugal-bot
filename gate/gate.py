@@ -53,6 +53,14 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+
+class GateServer(ThreadingHTTPServer):
+    """The proxy asks the gate once per request (forward_auth). A page that loads dozens of files at
+    once over HTTP/2 (the Hermes Webapp's lazy chunks) opened more connections than Python's default
+    listen backlog of 5 holds: the rest timed out and the proxy answered 502 (Step 4 room)."""
+    request_queue_size = 256
+    daemon_threads = True
+
 PASSWORD = os.environ.get("ACCESS_PASSWORD", "")
 BIND = os.environ.get("BIND_ADDRESS", "127.0.0.1").strip()
 LOOPBACK = BIND in ("127.0.0.1", "localhost", "::1", "[::1]")
@@ -489,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     bind = os.environ.get("GATE_LISTEN_HOST", "0.0.0.0")
     port = int(os.environ.get("GATE_LISTEN_PORT", "9000"))
-    srv = ThreadingHTTPServer((bind, port), Handler)
+    srv = GateServer((bind, port), Handler)
     srv.daemon_threads = True
     print(f"[gate] listening on {bind}:{port}", flush=True)
     srv.serve_forever()
