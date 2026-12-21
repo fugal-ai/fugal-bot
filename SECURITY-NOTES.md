@@ -9,12 +9,17 @@ The agent is Hermes Agent v1.0.4 (`UPSTREAM.md`). Earlier releases ran
 OpenClaw; where this file describes a change from that, the earlier
 behaviour is addressed in this release.
 
+**Test status for this release: pending Step 4.** Where this file says a test
+checks something, the test is written but has not yet run against the Hermes
+release; until it has, read those lines as the design, not as a result.
+
 ## 1. Two layers: what Hermes is told, and what holds if it misbehaves
 
 - **Layer A: Hermes does nothing unasked.** No installs, no self-update, no
   calls home. Its only unprompted outbound traffic is the model endpoint
-  (and Telegram when it is set). This is configuration, and the test suite
-  checks it with a capture of the bot's outbound traffic while it is idle.
+  (and Telegram when it is set). This is configuration. The test suite is
+  meant to check it with a capture of the bot's own sockets while it is idle
+  (`scripts/idle-egress.py`; result pending Step 4).
 - **Layer B: the container is the boundary.** The agent has a full shell and
   open internet for its browser, so it can always run programs of its own.
   Hermes settings and command deny rules are speed bumps against a model

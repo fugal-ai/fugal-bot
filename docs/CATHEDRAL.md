@@ -200,8 +200,9 @@ The file must be readable by uid 1000, the bot's user. `restore.sh` refuses a da
 unless it is given `--force`. While the identity is in the room, Cathedral's
 operator can read it.
 
-Not yet run in a real room: both scripts (they were tested on an ordinary
-Docker host and in the shared-loopback test layout), and scratch space: a hot
+Not yet run: this release's `backup.sh` and `restore.sh` (format 2, and
+format 1 from OpenClaw releases) anywhere; results pending Step 4. Also not
+measured in a real room: scratch space: a hot
 backup writes about twice the data's size under `/tmp` inside the bot's
 container, which is on the room's own disk, not on `/workspace`.
 
@@ -282,20 +283,24 @@ What the profile does:
   The commands, their input, output and exit codes are in "Controller
   contract" below.
 
-Tested: the three files together with Compose 2.33.0 and dummy values
-(`docker compose config`; with the profile the services are `volume-init`,
-`bot`, `modelproxy`, `gate`, `proxy`, `tunnel`); cloudflared's flags and its
-metrics address without a network connection; the sign-in, the framing rules
-and the cookie in `scripts/smoke.sh`, in both layouts, behind a stand-in for
-the site and for Cloudflare; and the whole hosted set of files, started from a
-directory that holds nothing but the bundle and a `.env`, in
-`scripts/hosted-test.sh` (sign-in, chat, name and colour in the frame,
-desktop, hot and cold backup, the data directory deleted, restore, start). A
-named tunnel was run in a real room by hand with the same command minus
-`--metrics` (it connects under gVisor with `--protocol http2`; the token was
-not found on the metrics port). **Not run:** this overlay's `tunnel` service
-itself (it needs a real Cloudflare token; only its definition is checked),
-and the sign-in, `backup` and `restore` in a real room.
+**Hermes release: test results pending Step 4.** `scripts/smoke.sh` and
+`scripts/hosted-test.sh` have been rewritten for Hermes and have not yet run
+against this release. Until they have, nothing on this page about the Hermes
+bot counts as tested.
+
+Tested with the earlier (OpenClaw) release, on the same gate, proxy and
+compose layout: the three files together with Compose 2.33.0 and dummy values
+(`docker compose config`); cloudflared's flags and its metrics address
+without a network connection; the sign-in, the framing rules and the cookie
+in `scripts/smoke.sh`, in both layouts, behind a stand-in for the site and
+for Cloudflare; and the whole hosted set of files in `scripts/hosted-test.sh`
+(sign-in, chat, desktop, hot and cold backup, the data directory deleted,
+restore, start). A named tunnel was run in a real room by hand with the same
+command minus `--metrics` (it connects under gVisor with `--protocol http2`;
+the token was not found on the metrics port). **Not run:** this overlay's
+`tunnel` service itself (it needs a real Cloudflare token; only its
+definition is checked), and the sign-in, `backup` and `restore` in a real
+room.
 
 ## Controller contract
 
@@ -511,10 +516,11 @@ and the controller's steps are the same; the agent's own times are not.
 - Seen working in a real room so far: the overlay validates with Compose
   2.33, the `Dockerfile.nocap` proxy image builds (archive checksum passed),
   the python-alpine helper image pulls.
-- Tested locally: the loopback wiring (all services in one shared network
-  namespace on an ordinary Docker host, `scripts/loopback-test.compose.yaml`),
-  including the model proxy on `127.0.0.1:9001`, and the quick tunnel on the
-  default layout.
+- Tested locally with the earlier (OpenClaw) release: the loopback wiring
+  (all services in one shared network namespace on an ordinary Docker host,
+  `scripts/loopback-test.compose.yaml`), including the model proxy on
+  `127.0.0.1:9001`, and the quick tunnel on the default layout. With Hermes:
+  pending Step 4.
 - Not yet confirmed in a real room: the bot image build under gVisor,
   `DATA_DIR` bind mounts on `/workspace` (Cathedral reports that they work for
   data and SQLite), the cold-start time, and Chromium under gVisor.

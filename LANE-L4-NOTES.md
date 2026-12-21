@@ -1,4 +1,7 @@
-# Lane L4 notes for the merge (delete before the branch is published)
+# Lane L4 notes for the merge
+
+**DELETE BEFORE PUBLISHING.** Merge-time notes only; `fugal-bot` is a public
+repo and this file must not reach it.
 
 What the tests (lane L4) expect from the other lanes' files, and what in
 DESIGN.md looked wrong or unclear. Every item is checked by a named test in
@@ -43,6 +46,8 @@ DESIGN.md looked wrong or unclear. Every item is checked by a named test in
 10. `BACKGROUND_MODEL_USE=off` must not switch off the background review: the
     smoke test sends 12 turns in one session and expects a `kind=review`
     request and a skill under `$HERMES_HOME/skills`.
+11. The D18 memory check reads cgroup v2, or v1 as in Cathedral rooms
+    (`scripts/mem-check.py`), and fails if neither is readable.
 
 ## From L2 (proxy, volume-init, compose)
 
@@ -101,7 +106,10 @@ It looks for these exact strings (`scripts/scripted-brain/brain.py`):
 10. `backup.sh` JSON includes `"agent":"hermes"`; restored data has no
     `.hermes/logs`, `.hermes/cache`, `*.db-shm` or non-empty `*.db-wal`.
 11. Migrator: marker `$HERMES_HOME/.fugal-migrated-from-openclaw` is a JSON
-    object and says "skip…" when old chats were not exported; old chats go to
+    object with `old_chats`: `{"exported": <files, >= 1>}` when old chats went
+    to `~/workspace/old-chats/`, or `{"skipped": "<reason>"}` (and no
+    `old-chats/` directory) when they did not (J2; the test accepts exactly
+    these two); old chats go to
     `~/workspace/old-chats/` as text; `~/.openclaw` becomes
     `~/.openclaw-archive-*`; the owner's edit to the old `SOUL.md` reaches
     `$HERMES_HOME/SOUL.md`; the old Daily briefing becomes a Hermes job of that
@@ -121,9 +129,9 @@ It looks for these exact strings (`scripts/scripted-brain/brain.py`):
    `tools.tool_search.defer` list without `cronjob_manage` (fewer calls per
    schedule). The scripted model handles both.
 4. §4.6 "DM pairing never offered" is not true by default (L1 item 7).
-5. §2 calls `/api/status` public; it is not in the public path list
-   (`H:hermes_cli/dashboard_auth/middleware.py:44-57`). The tests accept 200
-   or 401 there.
+5. `/api/status` is public, as §2 says (`H:hermes_cli/dashboard_auth/public_paths.py:15`;
+   an earlier note here said otherwise and was wrong). The tests require 200.
+   The docs lane's report repeated the wrong claim; ignore it.
 6. §7.2 keeps `upstream/OPENCLAW-LICENSE` until rollback is retired; this lane
    was asked to replace it. Old releases ship their own copy, so rollback is
    unaffected.

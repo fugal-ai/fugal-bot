@@ -122,7 +122,7 @@ model proxy counts a rough estimate and marks it (`estimated_requests`).
 The refusal is an HTTP 400 on purpose: with the earlier agent the usual
 `insufficient_quota` forms (429, 402) switched the model provider off for ten
 minutes, also after the cap was raised. The smoke test checks that Hermes
-answers the very next message once the cap is lifted. The measurements, the other forms
+answers the very next message once the cap is lifted (result pending Step 4). The measurements, the other forms
 (`MODELPROXY_EXHAUSTED_REPLY`) and the proxy's second role, a central gateway
 for many bots with per-bot tokens and allowances, are in `docs/MODELPROXY.md`.
 
@@ -152,8 +152,11 @@ the model proxy:
 - `TZ` (an IANA name; the controller passes the owner's browser zone) is
   also Hermes's time zone, so schedules read times in it.
 - `BACKGROUND_MODEL_USE` and `UI_ACCENT_COLOR` are ignored since the switch
-  to Hermes. Hermes schedules no model job by itself, and its web chat has
-  theme presets only.
+  to Hermes; its web chat has theme presets only. Hermes makes no model call
+  on a timer of its own. It does make model calls that follow your turns: the
+  background review (self-learning, about every 10 turns or tool steps,
+  capped at 40,000 input tokens) and chat titles. Both spend the same
+  allowance. Scheduled watches and briefings are scripts and make none.
 
 Broken tool calls: now and then a streamed answer from a model turns into
 garbage part way, and a tool call's arguments are then not valid JSON (seen
@@ -450,6 +453,10 @@ restore`; `docs/CATHEDRAL.md`, "Controller contract", lists every command
 with its input, output and exit status.
 
 ## Smoke test
+
+**Status for the Hermes release: the scripts below are written; their results
+are pending Step 4 (not yet run against this release).** What follows says
+what each script checks, not that it has passed.
 
 `scripts/smoke.sh [--fresh] [--keep]` builds and runs a separate copy (project
 `fugal-bot-smoke`, port 18080, its own volume) and checks, through the proxy:
