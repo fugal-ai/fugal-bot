@@ -674,6 +674,7 @@ class ManagedEnvFile(unittest.TestCase):
             "HERMES_WRITE_SAFE_ROOT": "/home/node:/tmp",
             "HERMES_BUNDLED_SKILLS": "/opt/fugal-bot/no-bundled-skills",
             "HERMES_OPTIONAL_SKILLS": "/opt/fugal-bot/no-bundled-skills",
+            "HERMES_WEBAPP_DIST": "/opt/hermes/apps/desktop/dist-webapp",
             "TELEGRAM_ALLOWED_USERS": "${FUGAL_TELEGRAM_OWNER_IDS}",
         })
 

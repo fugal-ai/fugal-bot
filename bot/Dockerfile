@@ -3,7 +3,8 @@
 # container, so the agent's shell, files and browser are the same computer the
 # owner watches.
 #
-# Upstream is NOT modified: nothing under /opt/hermes is patched or deleted.
+# Upstream is NOT modified: nothing under /opt/hermes is patched or deleted,
+# except one <style> block added to the Webapp's index.html (below).
 # Everything we change lives in this directory (see ../UPSTREAM.md and
 # ../SECURITY-NOTES.md):
 #   - the build below: extra apt packages, the ddgs search package in Hermes's
@@ -13,7 +14,9 @@
 #     change (no installs, updates, telemetry or calls home; sign-in by the
 #     proxy's token only; self-learning first-party only);
 #   - the bot's own ~/.hermes/config.yaml, written at every start by
-#     render-config.py (model through the model proxy, web chat address, ...).
+#     render-config.py (model through the model proxy, web chat address, ...);
+#   - the Webapp's sidebar without "Hermes Market" and "Connections"
+#     (webapp-hide-entries.py: one style rule in its index.html).
 #
 # Upstream's s6 init is not used: its boot hook refuses any user but its own,
 # and this image runs everything as uid 1000 under supervisord, as before.
@@ -123,6 +126,19 @@ RUN chown -R root:root /etc/hermes \
  && chmod -R go-w /etc/hermes \
  && chmod 0755 /etc/hermes && chmod 0644 /etc/hermes/config.yaml /etc/hermes/.env
 
+# The Webapp (the bundle the gateway serves on :9120, apps/desktop/dist-webapp; not
+# hermes_cli/web_dist, the classic dashboard) without its "Hermes Market" and
+# "Connections" sidebar entries: one <style> block in its index.html. The script stops
+# the build if that file, its </head>, or the sidebar markup the selectors rely on is
+# missing, so a Hermes bump that changes them is looked at, not shipped with the entries
+# back. Cosmetic: the proxy refuses what those pages do. HERMES_WEBAPP_DIST (below)
+# names this bundle, so Hermes serves it as it is and never rebuilds it or marks it out
+# of date over the edit (a packaged bundle, H:hermes_cli/webapp.py).
+COPY --chown=root:root webapp-hide-entries.py /tmp/webapp-hide-entries.py
+RUN python3 -I /tmp/webapp-hide-entries.py /opt/hermes/apps/desktop/dist-webapp \
+ && rm -f /tmp/webapp-hide-entries.py \
+ && grep -q 'data-fugal-bot="hide-entries"' /opt/hermes/apps/desktop/dist-webapp/index.html
+
 COPY --chown=root:root supervisord.conf /etc/fugal-bot/supervisord.conf
 COPY --chown=root:root entrypoint.sh start-hermes.sh healthcheck.sh backup.sh restore.sh render-config.py migrate-openclaw.py seed-workspace.mjs seed-history.json /opt/fugal-bot/
 COPY --chown=root:root bin/ /opt/fugal-bot/bin/
@@ -202,11 +218,14 @@ RUN env | grep -E '^(PATH|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE|PLAYWRIGHT_BR
 # HERMES_BUNDLED_SKILLS: an empty directory, so Hermes syncs no writable copy of
 # any skill into ~/.hermes/skills (ours is read in place from /opt/fugal-bot/skills,
 # skills.external_dirs). /etc/hermes/.env pins the same values.
+# HERMES_WEBAPP_DIST: the Webapp bundle with our style block, served as it is
+# (also pinned in /etc/hermes/.env).
 ENV HOME=/home/node \
     HERMES_HOME=/home/node/.hermes \
     HERMES_WRITE_SAFE_ROOT=/home/node:/tmp \
     HERMES_BUNDLED_SKILLS=/opt/fugal-bot/no-bundled-skills \
     HERMES_OPTIONAL_SKILLS=/opt/fugal-bot/no-bundled-skills \
+    HERMES_WEBAPP_DIST=/opt/hermes/apps/desktop/dist-webapp \
     DISPLAY=:1 \
     TZ=UTC \
     DO_NOT_TRACK=1

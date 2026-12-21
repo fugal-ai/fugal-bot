@@ -69,6 +69,10 @@ jobs:
           python3 -I bot/test_taoq_job.py
           python3 -I bot/test_migrate_openclaw.py
 
+      # Stdlib only: the build-time style block that hides two Webapp sidebar entries.
+      - name: Unit tests (Webapp sidebar style)
+        run: python3 -I bot/test_webapp_hide_entries.py
+
       # The proxy's Caddyfile in the pinned Caddy image, --network none: valid in four
       # modes, and the refused Webapp routes get 403 with stub upstreams.
       - name: Unit tests (proxy rules)
