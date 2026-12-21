@@ -577,18 +577,19 @@ def hermes_job_store():
         return None
 
 
-def migrated_job_deliver():
+def migrated_job_deliver(script):
     """Where a migrated job reports.
 
-    # STILL OPEN (Step 4: no-agent jobs reach no web chat, BOARD Log 19). A job made outside a chat has no origin; with deliver
-    # "origin" Hermes falls back to a home channel (Telegram's, when set) and
-    # otherwise only keeps the output (H:cron/scheduler_delivery.py:675-697).
-    # "bot-chat" would cost an agent turn per run (H:cron/scheduler_delivery.py
-    # :777-791), "inbox" is refused for no-agent jobs (H:cron/inbox.py:36-44).
-    # Check in a room where such a job's output shows; the memory entry asks
-    # the agent to make the jobs again from the user's chat.
+    A report or watch (a no-agent script job): "bot-chat", the web chat's canonical Bot Chat. At
+    every gateway start report-delivery.py moves these jobs to "telegram" (the owner's own chat)
+    while Telegram is connected, and back when it is not (DESIGN default, flagged for Jack, BOARD.md).
+    The Inbox refuses no-agent jobs (H:cron/inbox.py script_job_error). A quiet tick sends nothing
+    (empty stdout: H:cron/scheduler.py _run_no_agent_job).
+    The weekly brief (an agent job): "origin". With no origin, Hermes sends it to a home channel,
+    Telegram's when connected (H:cron/scheduler_delivery.py _resolve_single_delivery_target), and
+    otherwise only keeps the output.
     """
-    return "origin"
+    return "bot-chat" if script else "origin"
 
 
 def migrate_jobs(report, tz_hint):
@@ -631,7 +632,7 @@ def migrate_jobs(report, tz_hint):
             continue
         try:
             store[0](prompt="" if script else WEEKLY_PROMPT, schedule=expr, name=name,
-                     deliver=migrated_job_deliver(), script=script, no_agent=bool(script), timezone=tz,
+                     deliver=migrated_job_deliver(script), script=script, no_agent=bool(script), timezone=tz,
                      wrap_response=False if script else None,
                      **({} if enabled else {"paused": True, "paused_reason": "Paused before the upgrade."}))
             made.append(name)
@@ -639,12 +640,12 @@ def migrate_jobs(report, tz_hint):
             log(f"Hermes refused job {name!r} ({e.__class__.__name__}: {e})")
             pending.append(name)
     report["jobs"] = {"source": source, "made": made, "pending": pending, "not_converted": unknown,
-                      "deliver": migrated_job_deliver()}
+                      "deliver": migrated_job_deliver(True)}
     notes = []
     if made:
-        notes.append("Jobs moved from before the upgrade: " + name_list(made) + ". They have no chat to report to "
-                     "yet: the next time the user writes, remove each with cronjob_manage and make it again from "
-                     "that chat as AGENTS.md says, then tell the user in one line.")
+        notes.append("Jobs moved from before the upgrade: " + name_list(made) + ". Reports go to Telegram when it "
+                     "is connected, else to Bot Chat in the web chat; tell the user so in one line the next time "
+                     "they write.")
     if pending:
         notes.append("Jobs from before the upgrade still to be made again (as AGENTS.md says): " + name_list(pending) + ".")
     if unknown:

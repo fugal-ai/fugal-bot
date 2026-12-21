@@ -116,10 +116,14 @@ the conversation in the background to decide what to save. This is on.
 ### Schedules cost nothing unless they need the model
 
 The bot's watches and daily reports run as Hermes **no-agent** jobs: a script
-in `~/.hermes/scripts/` runs `taoq` on schedule, and its output is sent as it
-is. No model call is made; empty output sends nothing. Only the weekly
-research brief is a model job.
-<!-- H:tools/cronjob_tools.py:704-712 -->
+in `~/.hermes/scripts/` runs `taoq` on schedule. No model call makes the
+report; empty output sends nothing and costs nothing. Where a report goes
+(default, set at every gateway start by `bot/report-delivery.py`): with
+Telegram connected, to the owner's own Telegram chat, as it is, with no model
+call; without Telegram, into the web chat's "Bot Chat", where each report
+becomes one short agent turn. Hermes's Inbox does not take script jobs. Only
+the weekly research brief is a model job.
+<!-- H:cron/scheduler.py _run_no_agent_job; H:cron/scheduler_delivery.py _deliver_to_bot_chat; H:cron/inbox.py script_job_error -->
 
 ### Telegram
 

@@ -54,8 +54,21 @@ else
   unset TELEGRAM_BOT_TOKEN TELEGRAM_API_ROOT 2>/dev/null || true
 fi
 export FUGAL_TELEGRAM_OWNER_IDS="$ids"
-if [ -n "$ids" ]; then export TELEGRAM_ALLOWED_USERS="$ids"; else unset TELEGRAM_ALLOWED_USERS 2>/dev/null || true; fi
+# The home channel, where reports go when Telegram is on: the (first) owner's own chat with the bot
+# (a private chat's id is the user's id).
+if [ -n "$ids" ]; then
+  export TELEGRAM_ALLOWED_USERS="$ids" TELEGRAM_HOME_CHANNEL="${ids%%,*}"
+else
+  unset TELEGRAM_ALLOWED_USERS TELEGRAM_HOME_CHANNEL 2>/dev/null || true
+fi
 unset TELEGRAM_ALLOWED_USER_IDS 2>/dev/null || true
+
+# Reports and watches: to Telegram when it is on, else to the web chat's Bot Chat (report-delivery.py;
+# it gets neither token).
+deliver=bot-chat
+[ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "$ids" ] && deliver=telegram
+env -u API_SERVER_KEY -u TELEGRAM_BOT_TOKEN FUGAL_REPORT_DELIVER="$deliver" \
+  /opt/hermes/.venv/bin/python -I /opt/fugal-bot/report-delivery.py || true
 
 # Hermes's own binary, not the /opt/hermes/bin shim (that one only re-execs this as the image's
 # "hermes" user when started as root).

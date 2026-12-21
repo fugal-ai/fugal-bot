@@ -158,14 +158,18 @@ check only records the baseline.
 **Silent finish, no model call.** Every watch and report is a Hermes
 **no-agent** job: on its schedule Hermes runs a one-line script from
 `~/.hermes/scripts/` (`exec /opt/fugal-bot/bin/taoq-job <taoq arguments>`) and
-sends its standard output to the chat that made the job, word for word, with
-no model call. `taoq-job` runs `taoq` (once more if it fails, since a chain
+sends its standard output on, word for word, with no model call to make it.
+Where it goes: with Telegram connected, to the owner's Telegram chat (as it
+is, no model call); without Telegram, into the web chat's "Bot Chat", where
+the report becomes one short agent turn (`bot/report-delivery.py` sets this at
+every gateway start; Hermes's Inbox does not take script jobs). `taoq-job` runs `taoq` (once more if it fails, since a chain
 read can fail for a moment), prints nothing when `taoq` printed only
 `NO_REPLY`, and keeps `taoq`'s exit status: empty output sends nothing, and a
 failed run reaches the chat as an error, never a silent miss. So a quiet check
-and an alert both cost 0 model calls. The container tests
-(`scripts/first-conversation.sh`) run exactly the recipe text from
-`AGENTS.md`: a quiet check and a delivered change, each with no model call.
+costs 0 model calls, and an alert 0 on Telegram or one short Bot Chat turn
+without it. The container tests (`scripts/first-conversation.sh`, no Telegram)
+run exactly the recipe text from `AGENTS.md`: a quiet check with no model call
+at all, and a delivered change with one Bot Chat turn.
 
 ## News and the daily briefing
 
@@ -397,8 +401,9 @@ in Hermes's job store under `~/.hermes/cron/`). The recipe, per job:
    `exec /opt/fugal-bot/bin/taoq-job briefing <address> --text`.
 3. `cronjob_manage` action `create`: `name: "Daily briefing"`,
    `schedule: "0 8 * * *"`, `timezone` the owner's IANA zone, `no_agent: true`,
-   `script: "daily-briefing.sh"`, `wrap_response: "off"`, no `deliver` (the
-   result goes back to the chat that asked).
+   `script: "daily-briefing.sh"`, `wrap_response: "off"`, `deliver: "telegram"`
+   when the owner writes on Telegram, else `deliver: "bot-chat"` (the bot moves
+   reports to Telegram by itself at its next start once Telegram is connected).
 4. `run` the new job once: today's briefing arrives as its own message. The
    agent does not run `taoq` itself or re-type the report; it replies in one
    line with what is scheduled.
@@ -411,15 +416,17 @@ exactly; the briefing offer accepted in one turn (8 model calls: list, write
 the script, create, run once, two memory notes, delete `BOOTSTRAP.md`, the
 reply, plus one to read `BOOTSTRAP.md`); the job in Hermes's job store (cron
 `0 8 * * *`, `America/New_York`, no-agent, script `daily-briefing.sh`, one
-line calling `taoq-job`) with a next run time; the first run recorded as ok and
-delivered into the conversation; `BOOTSTRAP.md` gone; the time zone and the job
-in Hermes's memory files; a forced run later makes no model call and delivers
-`taoq`'s text unchanged.
+line calling `taoq-job`, deliver `bot-chat`) with a next run time; the first run
+recorded as ok (or its Bot Chat delivery queued) and delivered into Bot Chat;
+`BOOTSTRAP.md` gone; the time zone and the job in Hermes's memory files; a
+forced run later makes no model call for the report, one Bot Chat turn to
+deliver it, and `taoq`'s text arrives unchanged.
 
-**Cost of one daily briefing: 0 model calls** (a no-agent job sends `taoq
-briefing --text` as printed). Setting it up is one turn of about 8 calls. The
-6-hourly watches are made the same way and make no model call either, quiet or
-not. The weekly research brief is the one normal (agent) job: its prompt runs
+**Cost of one daily briefing: 0 model calls with Telegram** (a no-agent job
+sends `taoq briefing --text` as printed), **one short Bot Chat turn without
+it**. Setting it up is one turn of about 8 calls. The 6-hourly watches are made
+the same way: a quiet check costs nothing either way, a change costs what a
+briefing does. The weekly research brief is the one normal (agent) job: its prompt runs
 the steps, so each run costs model calls.
 
 ## Real-model check (to run once, by someone with a key)
@@ -447,9 +454,10 @@ stake), in the web chat:
    - `~/workspace/BOOTSTRAP.md` is gone; `~/.hermes/memories/USER.md` has the
      time zone, `~/.hermes/memories/MEMORY.md` the job;
    - the model proxy's `/usage` shows how many calls the turn took.
-3. Ask the bot: "Run the daily briefing now". Success: the report arrives in
-   the same chat within a minute; the run itself makes no model call (the
-   asking turn takes about 2).
+3. Ask the bot: "Run the daily briefing now". Success: the report arrives
+   within a minute in "Bot Chat" (web chat) or on Telegram when connected; no
+   model call makes the report (the asking turn takes about 2; Bot Chat adds
+   one short turn).
 4. Failure signs to look for: any `pip`, `npm`, `curl` to an RPC endpoint or
    websocket code in the tool calls; more than one `taoq` run per request; the
    file left in place; a greeting that mentions its instructions.

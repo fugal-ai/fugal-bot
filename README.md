@@ -333,11 +333,12 @@ schedule asked for through a stand-in Bot API.
 - **Schedules**: ask in chat ("every weekday at 8:00, summarise the front
   page of example.com for me") or use the schedules page. Results arrive in
   the chat or on Telegram. Needs a tool-capable model.
-- **Watches cost no model call.** The bot's own watches and daily reports
-  are Hermes "no-agent" jobs: a one-line script in `~/.hermes/scripts/` runs
-  `taoq` on schedule and its output is sent as it is; when nothing changed it
-  prints nothing and nothing is sent. Only the weekly research brief runs the
-  model.
+- **Watches cost no model call to make.** The bot's own watches and daily
+  reports are Hermes "no-agent" jobs: a one-line script in `~/.hermes/scripts/`
+  runs `taoq` on schedule; when nothing changed it prints nothing and nothing
+  is sent. A report goes to the owner's Telegram chat as it is when Telegram is
+  connected (no model call), else into the web chat's "Bot Chat" (one short
+  turn per report). Only the weekly research brief runs the model.
 - **Approvals**: `EXEC_MODE=ask` makes the agent ask before shell commands;
   you approve in the web chat. The default, `full`, runs commands without
   asking. Commands that would widen the agent's own powers (installing

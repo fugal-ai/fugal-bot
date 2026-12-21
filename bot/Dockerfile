@@ -140,7 +140,7 @@ RUN python3 -I /tmp/webapp-hide-entries.py /opt/hermes/apps/desktop/dist-webapp 
  && grep -q 'data-fugal-bot="hide-entries"' /opt/hermes/apps/desktop/dist-webapp/index.html
 
 COPY --chown=root:root supervisord.conf /etc/fugal-bot/supervisord.conf
-COPY --chown=root:root entrypoint.sh start-hermes.sh healthcheck.sh backup.sh restore.sh render-config.py migrate-openclaw.py seed-workspace.mjs seed-history.json /opt/fugal-bot/
+COPY --chown=root:root entrypoint.sh start-hermes.sh healthcheck.sh backup.sh restore.sh render-config.py report-delivery.py migrate-openclaw.py seed-workspace.mjs seed-history.json /opt/fugal-bot/
 COPY --chown=root:root bin/ /opt/fugal-bot/bin/
 COPY --chown=root:root seed/ /opt/fugal-bot/seed/
 COPY --chown=root:root skills/ /opt/fugal-bot/skills/

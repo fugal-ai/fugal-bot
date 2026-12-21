@@ -255,7 +255,7 @@ class Migrate(unittest.TestCase):
         self.assertEqual(set(jobs), {"Daily briefing", "Subnet watch", "Hotkey watch", "Weekly brief"})
         b = jobs["Daily briefing"]
         self.assertEqual((b["schedule"], b["timezone"], b["no_agent"], b["script"], b["deliver"], b["wrap_response"]),
-                         ("0 8 * * *", "America/New_York", True, "daily-briefing.sh", "origin", False))
+                         ("0 8 * * *", "America/New_York", True, "daily-briefing.sh", "bot-chat", False))
         self.assertEqual(f.read(".hermes/scripts/daily-briefing.sh"),
                          f"#!/bin/sh\nexec /opt/fugal-bot/bin/taoq-job briefing {WALLET} --text\n")
         self.assertEqual(f.read(".hermes/scripts/subnet-watch.sh"),
@@ -265,7 +265,8 @@ class Migrate(unittest.TestCase):
                          "#!/bin/sh\nexec /opt/fugal-bot/bin/taoq-job hotkey 5HotKeyAbc123 --netuid 70 --watch --text\n")
         self.assertFalse(jobs["Hotkey watch"]["enabled"], "a paused job stays paused")
         w = jobs["Weekly brief"]
-        self.assertEqual((w["no_agent"], w["script"], w["schedule"]), (False, None, "0 9 * * 1"))
+        self.assertEqual((w["no_agent"], w["script"], w["schedule"], w["deliver"]), (False, None, "0 9 * * 1", "origin"))
+        self.assertEqual({jobs[n]["deliver"] for n in ("Subnet watch", "Hotkey watch")}, {"bot-chat"})
         self.assertIn("taoq week --text", w["prompt"])
         # old chats
         chats = sorted(os.listdir(f.path("workspace/old-chats")))
