@@ -15,23 +15,29 @@
 # The services share one network namespace instead of the real host network
 # (scripts/hosted-test.compose.yaml), and GATE_SSO=on.
 #
-# Checks: sign-in by a one-time token posted as a form, the password refused,
-# a chat round trip with the scripted model through the bot's own model
-# proxy, the agent's shell and browser, the name, emoji and accent colour in
-# the real web page inside a frame on the site's page, the starter files,
-# /desktop/, who may frame the bot; then a hot backup, a cold backup through
-# the compose "backup" service, the stack removed and DATA_DIR deleted, a
-# restore through the compose "restore" service, a new start, and that a file
-# and a conversation from before the backup are back. Last, the first
-# conversation (scripts/first-conversation.sh): the greeting, the daily briefing
-# accepted (one real `taoq briefing` run in the bot's shell: the chain read
-# live, the news from recorded feed answers), a schedule made with OpenClaw's
-# automations tool and run once, BOOTSTRAP.md retired; a hotkey watch; a chain question
-# that names a dashboard site, answered with taoq instead of the browser.
-# Then Telegram on (a stand-in Bot API, scripts/telegram-stub.py): the
-# allow-listed owner's schedule request arrives the Telegram way and makes the
-# job (OpenClaw's owner list, commands.ownerAllowFrom); another Telegram user
-# is not let in.
+# Checks (those that belong to a release test are named "D18 <item>:"):
+# sign-in by a one-time token posted as a form, the password refused, the
+# sign-in token files outside the home directory and in no log, a chat round
+# trip through the agent API (model hermes-agent, X-Hermes-Session-Id) with the
+# scripted model through the bot's own model proxy, the agent's shell and
+# browser, the Hermes Webapp in a real browser inside a frame on the site's
+# page, the starter files, /desktop/, who may frame the bot; then a hot backup,
+# a cold backup through the compose "backup" service, the stack removed and
+# DATA_DIR deleted, a restore through the compose "restore" service, a new
+# start, and that a file and a conversation from before the backup are back.
+# Then the first conversation (scripts/first-conversation.sh): the greeting,
+# the daily briefing accepted, a no-agent schedule made with cronjob_manage and
+# run once, BOOTSTRAP.md retired; a hotkey watch; a chain question that names a
+# dashboard site, answered with taoq instead of the browser. Then Telegram on
+# (a stand-in Bot API, scripts/telegram-stub.py, reached through
+# telegram.extra.base_url): the allow-listed owner's schedule request arrives
+# the Telegram way and makes the job; another Telegram user reaches no model
+# and is offered nothing (no pairing). Last, the upgrade from OpenClaw (D18
+# upgrade-from-openclaw): the previous release (OpenClaw) runs a first
+# conversation and one schedule, takes a hot (format 1) backup, and the new
+# image restores it into an empty DATA_DIR and migrates it at its first start:
+# identity, memory and the schedule survive, old chats are exported or skipped
+# (either is allowed), and a second start changes nothing.
 #
 # NOT run here: the "tunnel" service (a Cloudflare named tunnel needs a real
 # token). Its definition is only checked with `docker compose config`.
@@ -48,6 +54,17 @@
 #   HOSTED_TEST_PROJECT (fugal-bot-hostedtest), HOSTED_TEST_PORT (18097)
 #   HOSTED_TEST_TAOQ=live (default: the first conversation reads finney, needs
 #     the network) | fixture (a recorded read; no network for the chain tool)
+#   The upgrade from OpenClaw needs the previous release:
+#   BOT_IMAGE_PREV, PROXY_IMAGE_PREV   its bot and proxy images (gate and model
+#     proxy are unchanged; the new ones are used)
+#   HOSTED_TEST_PREV_BUNDLE   a directory with its room bundle (compose.yaml,
+#     compose.cathedral.yaml, compose.hosted.yaml; images.env is read for the
+#     two images when they are not set); without it the compose files are taken
+#     from HOSTED_TEST_PREV_REF
+#   HOSTED_TEST_PREV_REF (b53f6b6, the last OpenClaw commit of feat/hosted): its
+#     test overlays and its scripted model (which speaks OpenClaw's tools)
+#   HOSTED_TEST_UPGRADE=skip leaves the upgrade out (it is then reported NOT RUN,
+#     and a release must not ship on such a run)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
@@ -75,6 +92,8 @@ EXTRA_BODY='{"chat_template_kwargs":{"enable_thinking":false}}'
 WALLET=5GbydRVj98hQZvR2cf4t8WtcoUVjAuJykxxuqauiJpJqwB7m
 TAOQ_MODE=${HOSTED_TEST_TAOQ:-live}
 EDGE="${PROJECT}-sso-edge"
+UI_IMG=${UI_IMAGE:-fugal-bot-ui-runner:test}
+HH=/home/node/.hermes   # HERMES_HOME in the bot
 
 HT=$(mktemp -d "${TMPDIR:-/tmp}/fugal-bot-hosted-test.XXXXXX") || exit 1
 chmod 700 "$HT"
@@ -101,6 +120,8 @@ for v in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG XDG_RUNTIME_DIR; do
   [ -n "${!v:-}" ] && CLEAN+=("$v=${!v}")
 done
 dc() { (cd "$APP" && exec env -i "${CLEAN[@]}" docker compose -p "$PROJECT" "$@"); }
+# The previous release (OpenClaw) for the upgrade test, in a project and directory of its own.
+dcu() { (cd "$HT/upgrade/app" && exec env -i "${CLEAN[@]}" docker compose -p "${PROJECT}-upgrade" "$@"); }
 # The three files of the bundle alone, as `up` would see them in a room.
 dc_room() { (cd "$APP" && exec env -i "${CLEAN[@]}" COMPOSE_FILE=compose.yaml:compose.cathedral.yaml:compose.hosted.yaml \
   COMPOSE_PROFILES=hosted docker compose -p "$PROJECT" "$@"); }
@@ -111,14 +132,20 @@ as_root() { docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add D
 in_home() { docker run --rm --network none --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
   -v "$DATA/home:/h:ro" --entrypoint sh "$BRAIN_IMG" -c "$1" 2>&1; }
 
+# shellcheck source=scripts/mem-sample.sh
+. "$REPO/scripts/mem-sample.sh"
+mem_bot_id() { dc ps -q bot; }
+
 cleanup() {
+  mem_sample_stop
   if [ "$KEEP" = 1 ]; then
     echo "(kept: project $PROJECT, directory $HT; remove with: docker compose -p $PROJECT down -v, then delete the directory as root)"
     return
   fi
   docker rm -f "$EDGE" >/dev/null 2>&1
   [ -f "$APP/.env" ] && dc --profile backup --profile restore --profile hosted down -v --remove-orphans >/dev/null 2>&1
-  as_root 'rm -rf /t/data /t/store /t/restore' >/dev/null 2>&1
+  [ -f "$HT/upgrade/app/.env" ] && dcu --profile backup --profile restore --profile hosted down -v --remove-orphans >/dev/null 2>&1
+  as_root 'rm -rf /t/data /t/store /t/restore /t/upgrade' >/dev/null 2>&1
   rm -rf -- "$HT"
 }
 trap cleanup EXIT
@@ -133,15 +160,15 @@ wait_mem() {
   echo "not enough memory"; exit 3
 }
 HEALTHY_S=
-wait_healthy() {
-  local t0=$SECONDS b= p=
+wait_healthy() {   # [compose function, default dc]
+  local c=${1:-dc} t0=$SECONDS b= p=
   while [ $((SECONDS - t0)) -lt 600 ]; do
-    b=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q bot)" 2>/dev/null)
-    p=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q proxy)" 2>/dev/null)
+    b=$(docker inspect -f '{{.State.Health.Status}}' "$("$c" ps -q bot)" 2>/dev/null)
+    p=$(docker inspect -f '{{.State.Health.Status}}' "$("$c" ps -q proxy)" 2>/dev/null)
     [ "$b" = healthy ] && [ "$p" = healthy ] && { HEALTHY_S=$((SECONDS - t0)); echo "healthy after ${HEALTHY_S}s"; return 0; }
     sleep 3
   done
-  echo "bot=$b proxy=$p"; dc logs --tail 40 bot; return 1
+  echo "bot=$b proxy=$p"; "$c" logs --tail 40 bot; return 1
 }
 
 # token [ttl] [bot id] -> a token as the site's controller mints it. The
@@ -161,17 +188,23 @@ hdr() { tr -d '\r' < "$HT/h" | grep -i "^$1:" | sed -E 's/^[^:]*: *//' || true; 
 frames_ok() { [ -n "$1" ] && [ -z "$2" ] || return 1
   [ "$(printf '%s\n' "$1" | grep -c -E "frame-ancestors 'self' ${SITE//./\\.}(;|\$)")" = "$(printf '%s\n' "$1" | grep -c .)" ]; }
 
-chat() {   # chat <session-user> <message> -> the assistant's text
+# chat <session id> <message> -> the assistant's text, through the agent API
+# (api_server: model hermes-agent, the session continued by X-Hermes-Session-Id,
+# H:gateway/platforms/api_server_openai_routes.py:920-940).
+chat() {
   local out i
   for i in $(seq 1 12); do
     out=$(curl -s -b "$JAR" --max-time 600 "$BASE/v1/chat/completions" -H 'Content-Type: application/json' \
-      -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"openclaw/default","user":sys.argv[1],"messages":[{"role":"user","content":sys.argv[2]}]}))' "$1" "$2")" |
+      -H "X-Hermes-Session-Id: $1" \
+      -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"hermes-agent","messages":[{"role":"user","content":sys.argv[1]}]}))' "$2")" |
       python3 -I -c 'import json,sys
 r=sys.stdin.read()
 try:
-  d=json.loads(r); print(d["choices"][0]["message"]["content"] or "")
+  d=json.loads(r)
+  if "choices" in d: print(d["choices"][0]["message"]["content"] or "")
+  else: print("ERROR:", json.dumps(d.get("error", d))[:600])
 except Exception: print("RAW:", r[:600])')
-    case "$out" in *"Please retry"*|*"is starting"*) echo "(gateway still starting, retrying)" >&2; sleep 5 ;; *) break ;; esac
+    case "$out" in *"Please retry"*|*"is starting"*|"RAW: "|*"502 Bad Gateway"*) echo "(agent still starting, retrying)" >&2; sleep 5 ;; *) break ;; esac
   done
   printf '%s\n' "$out"
 }
@@ -198,8 +231,31 @@ except urllib.error.HTTPError: pass' 2>/dev/null && return 0
   done
   echo "the object store did not start"; return 1
 }
-seedfiles() { dc exec -T bot sh -c 'cd /home/node/workspace 2>/dev/null && sha256sum IDENTITY.md SOUL.md USER.md AGENTS.md BOOTSTRAP.md 2>&1'; }
+# The starter files where Hermes reads them (SOUL.md and memories/USER.md in HERMES_HOME, the rest in the workspace).
+SEED_PATHS="$HH/SOUL.md $HH/memories/USER.md /home/node/workspace/AGENTS.md /home/node/workspace/BOOTSTRAP.md"
+seedfiles() { dc exec -T bot sh -c "sha256sum $SEED_PATHS 2>&1"; }
 seedlog() { dc logs bot 2>&1 | grep -a 'workspace seed:' | tail -1 | sed 's/.*workspace seed: //'; }
+# In the bot container, as the bot's user; Hermes's state (scripts/hermes-db.py); the scripted model's log.
+bot_sh() { dc exec -T bot sh -c "$1"; }
+hdb() { dc exec -T bot python3 -I - "$@" < "$REPO/scripts/hermes-db.py" 2>/dev/null; }
+brain_log() { dc logs brain 2>&1; }
+# rendered <python expression on c>: a value of the user config.yaml the renderer wrote.
+rendered() { dc exec -T bot sh -c 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
+import json, os, sys, hermes_yaml
+c = hermes_yaml.safe_load(open(os.path.join(os.environ[\"HERMES_HOME\"], \"config.yaml\"))) or {}
+print(json.dumps(eval(sys.argv[1], {\"c\": c}), separators=(\",\", \":\")))
+" "$0"' "$1" 2>&1 | tail -1; }
+# agent_env <NAME>: that variable in the running agent's own environment (supervisord's
+# program, not `docker exec`), or empty; NO-AGENT-PROCESS when the gateway is not found.
+# The gateway's command line is `python -P -c <code> gateway run` (Hermes's bin/hermes shim) and
+# its comm "hermes": `pgrep -f "hermes gateway run"` matched only this exec's own shell.
+agent_env() { dc exec -T bot sh -c '
+p=$(for d in /proc/[0-9]*; do
+  [ "$(stat -c %u "$d" 2>/dev/null)" = 1000 ] && [ "$(cat "$d/comm" 2>/dev/null)" = hermes ] || continue
+  [ "$(tr "\0" "\n" < "$d/cmdline" 2>/dev/null | tail -n 2 | tr "\n" " ")" = "gateway run " ] && echo "${d#/proc/}"
+done | sort -n | head -1)
+[ -n "$p" ] || { echo NO-AGENT-PROCESS; exit 0; }
+tr "\0" "\n" < "/proc/$p/environ" | sed -n "s/^$0=//p"' "$1" 2>/dev/null; }
 
 # COMPOSE_PROFILES=hosted is left out of this .env, and only that: it would
 # start the tunnel, which cannot connect with a made-up token. The token must
@@ -362,25 +418,34 @@ START1=$HEALTHY_S
 wait_store
 SEED_LOG=$(seedlog); SEED_SUMS0=$(seedfiles)
 echo "entrypoint: $SEED_LOG"
-check "new data directory: all five starter files were seeded" \
-  test "$SEED_LOG" = "IDENTITY.md=written, SOUL.md=written, USER.md=written, AGENTS.md=written, BOOTSTRAP.md=written"
-doctor_log() { dc logs bot 2>&1 | grep -a -o '\[fugal-bot\] openclaw doctor[^"]*' | tail -1; }
-doctor_mark() { dc exec -T bot sh -c 'cat /home/node/.openclaw/fugal-doctor.ok 2>/dev/null | md5sum; md5sum < /etc/fugal-bot/image-id' | cut -c1-12 | tr '\n' ' '; }
-IMAGE_ID=$(dc exec -T bot cat /etc/fugal-bot/image-id 2>/dev/null | tr '\n' ' ')
-echo "image id: $IMAGE_ID"; echo "gateway start: $(doctor_log)"
-check "new data directory: openclaw doctor skipped (nothing to repair), the directory marked as made by this image" \
-  bash -c '[[ "$0" == *"already run by this image"*"skipped"* ]] && m=($1) && [ -n "${m[0]}" ] && [ "${m[0]}" = "${m[1]}" ]' "$(doctor_log)" "$(doctor_mark)"
-layout=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" home proxy modelproxy 2>&1' | tr '\n' ' ')
-check "DATA_DIR layout: $layout" test "$layout" = "home 1000:1000 700 proxy 1001:1001 700 modelproxy 1002:1002 700 "
-pages=$(dc exec -T bot node -e '
-const c = JSON.parse(require("fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
-console.log(JSON.stringify(((c.tools || {}).web || {}).fetch) + " " + JSON.stringify((c.browser || {}).snapshotDefaults));' 2>&1)
-check "page sizes: web_fetch 6,000 characters by default and 12,000 at most, compact browser snapshots ($pages)" \
-  test "$pages" = '{"maxChars":6000,"maxCharsCap":12000} {"mode":"efficient"}'
-owners=$(dc exec -T bot node -e '
-const c = JSON.parse(require("fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
-console.log(JSON.stringify((c.commands || {}).ownerAllowFrom || null) + " " + JSON.stringify(((c.channels || {}).telegram || {}).apiRoot || null));' 2>&1)
-check "Telegram off: no owner list for any channel (commands.ownerAllowFrom), no Bot API root ($owners)" test "$owners" = "null null"
+check "new data directory: SOUL.md, USER.md, AGENTS.md and BOOTSTRAP.md were seeded" \
+  bash -c 'for f in SOUL.md USER.md AGENTS.md BOOTSTRAP.md; do grep -q -E "(^|[ ,])$f=written" <<< "$0" || exit 1; done' "$SEED_LOG"
+# /api/status is a public path of the Webapp (H:hermes_cli/dashboard_auth/public_paths.py:15): 200, no token.
+check "D18 health: api_server /health says \"status\": \"ok\", the Webapp's /api/status answers 200 (127.0.0.1:8642, :9120)" \
+  bash -c '[[ "$0" == *"\"status\": \"ok\""* || "$0" == *"\"status\":\"ok\""* ]] && [ "$1" = 200 ]' \
+  "$(bot_sh 'curl -fsS -m 5 http://127.0.0.1:8642/health' 2>&1)" "$(bot_sh 'curl -s -o /dev/null -w "%{http_code}" -m 5 http://127.0.0.1:9120/api/status' 2>&1)"
+layout=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" hermes-auth home proxy modelproxy 2>&1' | tr '\n' ' ')
+check "DATA_DIR layout: $layout" test "$layout" = "hermes-auth 0:1000 750 home 1000:1000 700 proxy 1001:1001 700 modelproxy 1002:1002 700 "
+toks=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" proxy/hermes.token hermes-auth/hermes.token 2>&1 | tr "\n" " "; cmp -s proxy/hermes.token hermes-auth/hermes.token && echo same; grep -c -E "^[A-Za-z0-9_-]{43}$" proxy/hermes.token')
+check "the sign-in token: two copies, 0400, the proxy's and the bot's user, the same 43-character value ($toks)" \
+  test "$toks" = "proxy/hermes.token 1001:1001 400 hermes-auth/hermes.token 1000:1000 400 same
+1"
+# token_nowhere: the token is in no container log, in no docker inspect of the proxy or the bot,
+# and in no file under DATA_DIR/home (so never in a backup). Compared in a root shell, never printed.
+token_nowhere() {
+  local f=$HT/tmp/seen
+  { dc logs 2>&1; docker inspect "$(dc ps -q proxy)" "$(dc ps -q bot)" 2>&1; } > "$f"
+  as_root 'test -s /t/data/proxy/hermes.token || { echo "no token file"; exit 0; }; grep -a -q -F -f /t/data/proxy/hermes.token /t/tmp/seen && echo "in a log or docker inspect"; grep -a -r -l -F -f /t/data/proxy/hermes.token /t/data/home 2>/dev/null | head -3; true'
+  rm -f "$f"
+}
+where=$(token_nowhere)
+check "the sign-in token is in no log, no docker inspect of the proxy or the bot, no file under DATA_DIR/home${where:+ (found: $where)}" test -z "$where"
+rc_off=$(rendered 'c.get("telegram")'); tg_env=$(agent_env TELEGRAM_ALLOWED_USERS)
+check "Telegram off: no telegram section in config.yaml, no allowlist in the agent's environment ($rc_off, '${tg_env}')" \
+  test "$rc_off" = null -a -z "$tg_env"
+cfgv=$(rendered '[c["model"]["provider"], c["providers"]["bot"]["base_url"], c["providers"]["bot"]["key_env"], c["webapp"]["host"], c["webapp"]["port"], c["approvals"]["mode"], c["approvals"]["cron_mode"], c["terminal"]["cwd"]]')
+check "rendered config.yaml: provider bot at the model proxy, key by name only, Webapp on 127.0.0.1:9120, EXEC_MODE=full approvals, cwd the workspace ($cfgv)" \
+  test "$cfgv" = '["bot","http://127.0.0.1:9001/v1","MODEL_API_KEY","127.0.0.1",9120,"off","approve","/home/node/workspace"]'
 
 # ---- sign-in -------------------------------------------------------------------
 step "sign-in: a one-time token posted as a form; no password"
@@ -405,11 +470,11 @@ check "the same token a second time is refused (got $code)" test "$code" = 403
 cp "$HT/jar.keep" "$JAR"
 
 # ---- chat, tools ---------------------------------------------------------------
-step "chat round trip: page -> gate -> agent -> the bot's model proxy -> scripted model"
+step "D18 chat-api: page -> gate -> agent API -> the bot's model proxy -> scripted model"
 u0=$(usage)
 reply=$(chat hosted-memory "Please remember this code word for later: OSPREY-77. Reply with one short friendly sentence.")
 echo "reply: ${reply:0:300}"
-check "the scripted model answered (so the model proxy put the real key on the request)" bash -c '[[ "$0" == *"code word OSPREY-77"* ]]' "$reply"
+check "D18 chat-api: the scripted model answered (so the model proxy put the real key on the request)" bash -c '[[ "$0" == *"code word OSPREY-77"* ]]' "$reply"
 u1=$(usage)
 check "the model proxy counted it (requests $(jget "$u0" total.requests) -> $(jget "$u1" total.requests), tokens $(jget "$u0" total.total_tokens) -> $(jget "$u1" total.total_tokens))" \
   test "$(jget "$u1" total.requests)" -gt "$(jget "$u0" total.requests)" -a "$(jget "$u1" total.total_tokens)" -gt "$(jget "$u0" total.total_tokens)"
@@ -419,8 +484,11 @@ check "the agent used its shell and its browser" bash -c '[[ "$0" == *SCRIPTED-B
 check "the shell command ran (its file is in the reply, no tool error)" \
   bash -c '[[ "$0" == *"created by the bot'"'"'s shell"* && "$0" != *'"'"'"status": "error"'"'"'* ]]' "$reply"
 blog=$(dc logs brain 2>&1)
-with=$(grep -a -c "extra_fields=$EXTRA_BODY" <<< "$blog"); without=$(grep -a -c 'extra_fields=none' <<< "$blog")
-check "every model request carried the MODEL_EXTRA_BODY field from .env ($with with it, $without without)" test "$with" -gt 0 -a "$without" = 0
+agent_lines=$(grep -a -E '\[brain\] kind=(chat|review|botchat) ' <<< "$blog")
+with=$(grep -a -c -F '"chat_template_kwargs":{"enable_thinking":false}' <<< "$agent_lines"); all=$(grep -a -c . <<< "$agent_lines")
+check "every agent request carried the MODEL_EXTRA_BODY field from .env ($with of $all)" test "$with" -gt 0 -a "$with" = "$all"
+check "every agent request carried max_tokens=4096 from MODEL_MAX_TOKENS ($(grep -a -c 'max_tokens=4096 ' <<< "$agent_lines") of $all)" \
+  test "$(grep -a -c 'max_tokens=4096 ' <<< "$agent_lines")" = "$all"
 printenv GATE_PW CANARY_KEY > "$HT/tmp/secrets"
 dc exec -T bot sh -c 'env; cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null' > "$HT/tmp/botenv" 2>/dev/null
 check "the agent's container holds neither the signing secret nor the model key (environment, process list)" \
@@ -445,7 +513,7 @@ check "desktop websocket from the bot's own origin upgrades (got $ws)" test "$ws
 ws=$(ws_code -H "Origin: https://other.fugal.test:8443")
 check "desktop websocket from a sibling host, with the cookie, is refused (got $ws)" test "$ws" = 403
 
-step "real browser: the bot in a frame on the site's page, over HTTPS; name, emoji, accent colour; /desktop/ (one model request)"
+step "real browser: the Hermes Webapp in a frame on the site's page, over HTTPS; stale cookies; /desktop/ (two model requests)"
 UI_NET="${PROJECT}_loopnet"
 docker rm -f "$EDGE" >/dev/null 2>&1
 EDGE_CADDYFILE=$(cat scripts/sso-edge.Caddyfile) SSO_UPSTREAM="netns:$PORT" \
@@ -453,19 +521,21 @@ EDGE_CADDYFILE=$(cat scripts/sso-edge.Caddyfile) SSO_UPSTREAM="netns:$PORT" \
   --network-alias other.fugal.test --network-alias evil.test --memory 128m --cap-drop ALL --security-opt no-new-privileges \
   --read-only --tmpfs /tmp -e XDG_DATA_HOME=/tmp/data -e XDG_CONFIG_HOME=/tmp/config -e EDGE_CADDYFILE -e SSO_UPSTREAM \
   --entrypoint /bin/sh "$PROXY_IMG" -c 'printf "%s\n" "$EDGE_CADDYFILE" > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile' >/dev/null
+# UI_BUILD_NETWORK=host in a Cathedral room: only the host network reaches the internet there
+# (the runner image downloads playwright-core while it builds).
+docker build -q --network "${UI_BUILD_NETWORK:-default}" -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
 uiout=$(ACCESS_PASSWORD="$GATE_PW" GATE_BOT_ID="$BOT_ID" UI_BASE="http://netns:$PORT" UI_SSO=1 UI_SSO_SITE="$SITE" UI_SSO_BOT="$BOT_URL" \
   UI_SSO_SIBLING=https://other.fugal.test:8443 UI_SSO_STRANGER=https://evil.test:8443 \
-  UI_EXPECT_NAME="$NAME" UI_EXPECT_EMOJI="$EMOJI" UI_EXPECT_ACCENT="$ACCENT" \
-  UI_MESSAGE="Hello! Please reply with one short sentence." \
-  timeout 540 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
-  -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER \
-  -e UI_EXPECT_NAME -e UI_EXPECT_EMOJI -e UI_EXPECT_ACCENT -e UI_MESSAGE \
-  --entrypoint node "$BOT_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
+  UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="Hello from the scripted test model." \
+  timeout 600 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
+  -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE -e UI_EXPECT \
+  --entrypoint node "$UI_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
 pf "$uiout"
-check "the browser checks ran to the end, and the name was looked for" \
-  bash -c '[[ "$0" == *"GATE_LOGIN_URL"* && "$0" == *"shows the bot'"'"'s name"* ]]' "$uiout"
+check "the browser checks ran to the end" bash -c '[[ "$0" == *"D18 desktop: "* && "$0" == *"GATE_LOGIN_URL"* ]]' "$uiout"
 docker rm -f "$EDGE" >/dev/null 2>&1
-check "after all those conversations the five starter files are exactly as seeded" test -n "$SEED_SUMS0" -a "$(seedfiles)" = "$SEED_SUMS0"
+check "after all those conversations the four starter files are exactly as seeded" test -n "$SEED_SUMS0" -a "$(seedfiles)" = "$SEED_SUMS0"
+check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only)" \
+  bash -c '[[ "$0" == *"$1"* && "$0" == *"$2"* ]]' "$(bot_sh "cat $HH/SOUL.md")" "$NAME" "$EMOJI"
 
 # ---- backups -------------------------------------------------------------------
 step "hot backup of the running bot: docker compose exec -T bot /opt/fugal-bot/backup.sh hot < url"
@@ -556,75 +626,57 @@ wait_mem
 dc up -d --no-build 2>&1 | tail -3
 check "bot and proxy healthy" wait_healthy
 START2=$HEALTHY_S
+# D18 memory, where the cgroup cannot tell the peak (gVisor): sampled from here to the check.
+mem_sample_start "$HT/tmp/mem-samples" mem_bot_id
 rm -f "$JAR"
 code=$(sso_post "$(token)")
 check "a fresh token signs in (got $code)" test "$code" = 303
-check "the marker written before the backup is back: $(dc exec -T bot cat /home/node/workspace/hosted-marker.txt 2>&1)" \
+check "D18 backup: the marker written before the backup is back: $(dc exec -T bot cat /home/node/workspace/hosted-marker.txt 2>&1)" \
   test "$(dc exec -T bot cat /home/node/workspace/hosted-marker.txt 2>/dev/null)" = "$MARK"
 file2=$(dc exec -T bot cat /home/node/workspace/smoke-file.txt 2>&1)
 check "the file the agent's shell made is back: $file2" bash -c '[[ "$0" == *"created by the bot"* ]] && [ "$0" = "$1" ]' "$file1" "$file2"
 seedlog2=$(seedlog); echo "entrypoint: $seedlog2"
 check "no starter file was written again (the first conversation does not come back)" \
-  bash -c '[[ "$0" == "IDENTITY.md=current, SOUL.md=current, USER.md=current, AGENTS.md=current, BOOTSTRAP.md="* && "$0" != *written* && "$0" != *updated* ]]' "$seedlog2"
+  bash -c '[ -n "$0" ] && [[ "$0" != *written* && "$0" != *updated* ]]' "$seedlog2"
 check "and they are byte for byte what they were before the first conversation" test "$(seedfiles)" = "$SEED_SUMS0"
-who=$(dc exec -T bot node -e '
-const c = JSON.parse(require("fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
-const i = (c.agents && c.agents.entries && c.agents.entries.main && c.agents.entries.main.identity) || {};
-console.log(i.name + " " + i.emoji + " " + ((c.ui || {}).seamColor || ""));' 2>&1)
-check "name, emoji and accent colour are still set: $who" test "$who" = "$NAME $EMOJI $ACCENT"
+check "SOUL.md still has the name and emoji" bash -c '[[ "$0" == *"$1"* && "$0" == *"$2"* ]]' "$(bot_sh "cat $HH/SOUL.md")" "$NAME" "$EMOJI"
 reply=$(chat hosted-memory "What was the code word I asked you to remember? Answer with just the code word.")
 echo "reply: ${reply:0:200}"
-check "the bot recalls the code word from before the backup" bash -c '[[ "$0" == *OSPREY-77* ]]' "$reply"
+check "D18 backup: the bot recalls the code word from before the backup (state.db came back)" bash -c '[[ "$0" == *OSPREY-77* ]]' "$reply"
 u2=$(usage)
 echo "model proxy counters after the restore: requests $(jget "$u2" total.requests) (they are not part of a backup and start again)"
 
 # ---- the first conversation ----------------------------------------------------
 # shellcheck source=scripts/first-conversation.sh
 . "$REPO/scripts/first-conversation.sh"
-bot_sh() { dc exec -T bot sh -c "$1"; }
-brain_log() { dc logs brain 2>&1; }
 jnum() { jget "$@"; }
 FC_NAME=$NAME FC_EMOJI=$EMOJI FC_WALLET=$WALLET FC_TAOQ_MODE=$TAOQ_MODE first_conversation
 
 # ---- the bot's container after the conversations ----------------------------------
-# Memory (cgroup v2: the peak and any OOM kills inside the container), gateway
-# restarts (supervisord), and errors in OpenClaw's own log. A gateway that died
-# in a turn shows up here, not only as the failed checks after it.
-step "the bot's container after the conversations: memory, gateway restarts, errors"
-dc exec -T bot sh -c 'for f in memory.max memory.peak; do printf "%s: " $f; cat /sys/fs/cgroup/$f 2>/dev/null || echo "?"; done; grep -E "^(oom|oom_kill) " /sys/fs/cgroup/memory.events 2>/dev/null' 2>&1 | sed 's/^/    /'
-oomk=$(dc exec -T bot sh -c 'sed -n "s/^oom_kill //p" /sys/fs/cgroup/memory.events 2>/dev/null' 2>/dev/null | tr -dc 0-9)
-gw_starts=$(dc logs bot 2>&1 | grep -a -c 'spawned: .gateway')
-dc logs bot 2>&1 | grep -a -E 'exited: gateway|Killed|out of memory|identity lost|EPIPE|Uncaught|FATAL' | tail -12 | cut -c1-300 | sed 's/^/    /'
-dc exec -T bot sh -c 'grep -a -h -i -E "identity lost|EPIPE|uncaught|fatal|heap out of memory" /home/node/.openclaw/logs/openclaw-*.log 2>/dev/null | tail -12 | cut -c1-300' 2>&1 | sed 's/^/    log: /'
-check "no process in the bot's container was killed for memory (oom_kill ${oomk:-?})" test "${oomk:-0}" = 0
-check "the gateway was started once in this container (no crash and restart: $gw_starts)" test "$gw_starts" = 1
-
-# ---- an image upgrade: doctor runs once ------------------------------------------
-step "an image upgrade: openclaw doctor --fix runs at the first start of the new image, and only then"
-as_root 'printf "openclaw 2026.11.5\nrevision an-older-image\nfiles 0000000000000000\n" > /t/data/home/.openclaw/fugal-doctor.ok && chown 1000:1000 /t/data/home/.openclaw/fugal-doctor.ok'
-dc up -d --no-build --force-recreate bot 2>&1 | tail -1
-check "bot and proxy healthy after the doctor run" wait_healthy
-START3=$HEALTHY_S
-echo "gateway start: $(doctor_log)"
-check "doctor ran (the data directory was last checked by an older image) and the marker now names this image" \
-  bash -c '[[ "$0" == *"doctor --fix: first start of this image"* ]] && m=($1) && [ "${m[0]}" = "${m[1]}" ]' "$(dc logs bot 2>&1 | grep -a 'openclaw doctor' | head -1)" "$(doctor_mark)"
-reply=$(chat hosted-memory "What was the code word I asked you to remember? Answer with just the code word.")
-check "a chat round trip after the doctor run: ${reply:0:40}" bash -c '[[ "$0" == *OSPREY-77* ]]' "$reply"
-dc up -d --no-build --force-recreate bot 2>&1 | tail -1
-check "bot and proxy healthy (same image again)" wait_healthy
-START4=$HEALTHY_S
-echo "gateway start: $(doctor_log)"
-check "the next start of the same image skips doctor" bash -c '[[ "$0" == *"already run by this image"*"skipped"* ]]' "$(doctor_log)"
+# Memory (the cgroup's peak and OOM kills inside the container; where gVisor's
+# cgroup v1 has neither, the use sampled since the restore with Docker's OOMKilled
+# flag and restart count: scripts/mem-sample.sh), agent restarts (supervisord's
+# program "hermes"), and errors in Hermes's own logs.
+step "D18 memory: the bot's container after the conversations: memory, agent restarts, errors"
+mem=$(dc exec -T bot python3 -I - < "$REPO/scripts/mem-check.py" 2>&1); mrc=$?
+echo "    cgroup: $mem"
+mem_sample_stop
+memv=$(mem_verdict "$mem" "$mrc"); mrc=$?
+hm_starts=$(dc logs bot 2>&1 | grep -a -c "spawned: 'hermes'")
+dc logs bot 2>&1 | grep -a -E "exited: hermes|Killed|out of memory|MemoryError|Traceback|FATAL" | tail -12 | cut -c1-300 | sed 's/^/    /'
+bot_sh "grep -a -h -i -E 'memoryerror|traceback|fatal' $HH/logs/*.log 2>/dev/null | tail -12 | cut -c1-300" 2>&1 | sed 's/^/    log: /'
+check "D18 memory: no process killed for memory, the peak under the limit ($memv)" test "$mrc" = 0
+check "D18 memory: the agent was started once in this container (no crash and restart: $hm_starts)" test "$hm_starts" = 1
 
 # ---- a schedule asked for on Telegram ----------------------------------------------
 # Telegram on, the way a controller sets it (a bot token and the owner's numeric
-# Telegram user id in TELEGRAM_ALLOWED_USER_IDS), with the Bot API of the
-# "telegram" stub (scripts/telegram-stub.py) in place of api.telegram.org. The
-# message goes the real way: the stub's getUpdates, OpenClaw's Telegram channel,
-# the agent, the automations tool, the reply by sendMessage. Before
-# commands.ownerAllowFrom was set, OpenClaw refused the automations tool here
-# ("needs the owner's authority"): the Telegram allowlist admits a sender but
-# does not make it the owner.
+# Telegram user id in TELEGRAM_ALLOWED_USER_IDS, which the entrypoint exports as
+# TELEGRAM_ALLOWED_USERS), with the Bot API of the "telegram" stub
+# (scripts/telegram-stub.py) in place of api.telegram.org: the renderer maps the
+# test-only TELEGRAM_API_ROOT to telegram.extra.base_url (Hermes
+# adds the /bot path to a bare URL, H:plugins/platforms/telegram/telegram_network.py:621).
+# The message goes the real way: the stub's getUpdates, Hermes's Telegram
+# adapter, the agent, cronjob_manage, the reply by sendMessage.
 step "Telegram: the allow-listed owner asks for a schedule (stand-in Bot API); another Telegram user is not let in"
 TG_OWNER=424242; TG_OTHER=555001; TG=http://127.0.0.1:18998
 sed -i -e "s/^TELEGRAM_BOT_TOKEN=.*/TELEGRAM_BOT_TOKEN=123456:hosted-test-not-a-real-token/" \
@@ -632,12 +684,13 @@ sed -i -e "s/^TELEGRAM_BOT_TOKEN=.*/TELEGRAM_BOT_TOKEN=123456:hosted-test-not-a-
   -e "s|^HOSTED_TEST_TELEGRAM_API_ROOT=.*|HOSTED_TEST_TELEGRAM_API_ROOT=$TG|" "$APP/.env"
 dc up -d --no-build bot 2>&1 | tail -1
 check "bot and proxy healthy with Telegram on" wait_healthy
-tgcfg=$(dc exec -T bot node -e '
-const c = JSON.parse(require("fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
-const t = (c.channels || {}).telegram || {};
-console.log(JSON.stringify([(c.commands || {}).ownerAllowFrom, t.dmPolicy, t.allowFrom, t.apiRoot]));' 2>&1)
-check "rendered config: commands.ownerAllowFrom is exactly [\"telegram:$TG_OWNER\"] (that one Telegram user, no other channel), dmPolicy allowlist of that id ($tgcfg)" \
-  test "$tgcfg" = "[[\"telegram:$TG_OWNER\"],\"allowlist\",[\"$TG_OWNER\"],\"$TG\"]"
+tgcfg=$(rendered '[(c.get("telegram") or {}).get("extra", {}).get("base_url")]')
+tgusers=$(agent_env TELEGRAM_ALLOWED_USERS); tghome=$(agent_env TELEGRAM_HOME_CHANNEL)
+check "Telegram: telegram.extra.base_url is the stand-in ($tgcfg), the agent's allowlist is exactly the owner ($tgusers)" \
+  test "$tgcfg" = "[\"$TG\"]" -a "$tgusers" = "$TG_OWNER"
+check "Telegram: the home channel, where reports go, is the owner's own chat ($tghome)" test "$tghome" = "$TG_OWNER"
+tgleak=$(bot_sh "grep -l -F 'hosted-test-not-a-real-token' $HH/config.yaml $HH/.env $HH/auth.json 2>/dev/null" 2>&1)
+check "Telegram: the bot token is written into no file of HERMES_HOME (config.yaml, .env, auth.json)${tgleak:+: $tgleak}" test -z "$tgleak"
 tg() { dc exec -T bot curl -s -m 15 "$@"; }
 calls=
 for _ in $(seq 1 60); do calls=$(tg "$TG/test/calls"); [[ "$calls" == *getUpdates* ]] && break; sleep 2; done
@@ -645,11 +698,22 @@ check "the Telegram channel polls the stand-in Bot API ($calls)" bash -c '[[ "$0
 ASK_TG="Watch the SN70 champion for me"
 asked() { brain_log | grep -a -c 'champion-watch step='; }   # the scripted model's turns on this request
 a0=$(asked)
-tg -X POST --data-binary "$ASK_TG" "$TG/test/message?from=$TG_OTHER" >/dev/null
-sleep 25
+sid=$(tg -X POST --data-binary "$ASK_TG" "$TG/test/message?from=$TG_OTHER" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["update_id"])' 2>/dev/null)
+# Measured only once the bot has fetched that update: its next getUpdates asks for
+# an offset past it. Then a little time for anything it would do with it.
+got=
+for _ in $(seq 1 60); do
+  off=$(tg "$TG/test/offset" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["offset"])' 2>/dev/null)
+  [ -n "$sid" ] && [ "${off:-0}" -gt "$sid" ] && { got=1; break; }
+  sleep 2
+done
+check "the stranger's message reached the bot (it polled past update ${sid:-?}: offset ${off:-?})" test "$got" = 1
+sleep 20
 a1=$(asked)
 check "a Telegram user not on the allowlist reaches no model ($((a1 - a0)) model calls on the request) and makes no job" \
-  bash -c '[ "$0" = 0 ] && ! grep -q "\"name\":\"Champion watch\"" <<< "$1"' "$((a1 - a0))" "$(fc_job)"
+  bash -c '[ "$2" = 1 ] && [ "$0" = 0 ] && ! grep -q "\"name\":\"Champion watch\"" <<< "$1"' "$((a1 - a0))" "$(fc_job)" "$got"
+other_sent=$(python3 -I -c 'import json,sys; print(sum(1 for m in json.loads(sys.argv[1] or "[]") if m.get("chat_id") == int(sys.argv[2])))' "$(tg "$TG/test/sent")" "$TG_OTHER" 2>/dev/null)
+check "... and is sent nothing at all: no pairing code, no reply (${other_sent:-?} messages to that chat)" test "$got" = 1 -a "${other_sent:-1}" = 0
 tg -X POST --data-binary "$ASK_TG" "$TG/test/message?from=$TG_OWNER" >/dev/null
 sent=
 for _ in $(seq 1 90); do
@@ -661,23 +725,191 @@ tgreply=$(python3 -I -c 'import json,sys; t=[m.get("text") or "" for m in json.l
 echo "reply on Telegram: ${tgreply:0:300}"
 cjob=$(fc_job | grep -a '"name":"Champion watch"' | head -1)
 echo "the job: ${cjob:0:500}"
-check "the owner's request on Telegram made the job with the automations tool: \"Champion watch\", cron 0 */6 * * *, isolated, a script running taoq uids 70 --watch --text" \
+check "the owner's request on Telegram made the job with cronjob_manage: \"Champion watch\", cron 0 */6 * * *, no_agent, script champion-watch.sh running taoq-job uids 70 --watch --text, deliver telegram" \
   python3 -I -c '
 import json, sys
-j = json.loads(sys.argv[1]); job = j["job"]; p = job.get("payload", {}); s = job.get("schedule", {})
-ok = (j["enabled"] in (1, True) and s.get("kind") == "cron" and s.get("expr") == "0 */6 * * *"
-      and job.get("sessionTarget") == "isolated" and p.get("kind") == "script" and "taoq uids 70 --watch --text" in p.get("script", ""))
-sys.exit(0 if ok else 1)' "${cjob:-null}"
-check "the reply went back to the owner on Telegram, and it is not a refusal (no \"owner's authority\")" \
-  bash -c '[[ "$0" == *"Scheduled: the SN70 champion watch"* && "$0" != *"authority"* && "$0" != *SCRIPTED-BRAIN* ]]' "$tgreply"
-check "the owner's message reached the model: $(( $(asked) - a1 )) model call(s) on it (list, add, reply)" test "$(( $(asked) - a1 ))" -ge 1
+j = json.loads(sys.argv[1]); s = j.get("schedule") or {}
+ok = (j.get("enabled") is True and s.get("expr") == "0 */6 * * *" and j.get("no_agent") is True and j.get("script") == "champion-watch.sh"
+      and j.get("deliver") == "telegram"
+      and "taoq-job uids 70 --watch --text" in sys.argv[2])
+sys.exit(0 if ok else 1)' "${cjob:-null}" "$(bot_sh "cat $HH/scripts/champion-watch.sh" 2>/dev/null)"
+check "the reply went back to the owner on Telegram, and it is not a refusal" \
+  bash -c '[[ "$0" == *"Scheduled: the SN70 champion watch"* && "$0" != *"BLOCKED"* && "$0" != *SCRIPTED-BRAIN* ]]' "$tgreply"
+check "the owner's message reached the model: $(( $(asked) - a1 )) model call(s) on it (list, write, create, reply)" test "$(( $(asked) - a1 ))" -ge 1
 uidsout=$(bot_sh 'cat > /tmp/taoq-uids.json.gz' < bot/tools/fixtures/finney-uids.json.gz; bot_sh 'TAOQ_FIXTURE=/tmp/taoq-uids.json.gz TAOQ_ENDPOINTS=ws://127.0.0.1:9 taoq uids 70 --text --no-save' 2>&1)
 echo "$uidsout" | head -3 | cut -c1-200 | sed 's/^/    /'
 check "taoq uids runs in the image (recorded read): the SN70 leader is named" bash -c '[[ "$0" == "SN70 Fugal"* && "$0" == *"Leader (most incentive"* ]]' "$uidsout"
 
+# A report with Telegram on goes to the owner's Telegram chat as printed, with no model call
+# (bot/report-delivery.py, AGENTS.md: deliver "telegram"). The owner asks for a run on Telegram:
+# the asking turn takes 2 model calls (run, reply), the run itself none, and its first check
+# ("Watching from now") arrives in the owner's chat from the gateway's scheduler.
+[ "$TAOQ_MODE" = fixture ] && bot_sh 'cp /tmp/taoq-uids.json.gz /tmp/taoq-fixture.json.gz'
+cjid=$(python3 -I -c 'import json,sys
+try: print(json.loads(sys.argv[1])["id"])
+except Exception: print("")' "${cjob:-null}")
+owner_texts() { python3 -I -c 'import json,sys; print(json.dumps([m.get("text") or "" for m in json.loads(sys.argv[1] or "[]") if m.get("chat_id") == int(sys.argv[2])]))' "$(tg "$TG/test/sent")" "$TG_OWNER" 2>/dev/null; }
+n_watch() { python3 -I -c 'import json,sys; print(sum("Watching from now" in t for t in json.loads(sys.argv[1] or "[]")))' "$(owner_texts)"; }
+cronrun_calls() { brain_log | grep -a -c '\[brain\] cronrun -> '; }
+c0=$(fc_calls); bc0=$(fc_botchat_calls); cr0=$(cronrun_calls); w0=$(n_watch); at0=$(fc_job_field "$cjid" 'j.get("last_run_at")')
+tg -X POST --data-binary "Run the champion watch now: job $cjid" "$TG/test/message?from=$TG_OWNER" >/dev/null
+fc_wait_run "$cjid" "$at0" || true
+w1=$w0
+for _ in $(seq 1 45); do w1=$(n_watch); [ "${w1:-0}" -gt "${w0:-0}" ] && break; sleep 2; done
+sleep 5
+echo "Champion watch run: last_status=$(fc_job_field "$cjid" 'j.get("last_status")') last_delivery_error=$(fc_job_field "$cjid" 'j.get("last_delivery_error")')"
+python3 -I -c 'import json,sys; t=[x for x in json.loads(sys.argv[1] or "[]") if "Watching from now" in x]; print("delivered on Telegram:", (t[-1] if t else "")[:300].replace("\n", " | "))' "$(owner_texts)"
+check "Telegram report delivery: the Champion watch's first check arrived in the owner's Telegram chat (messages with it: $w0 -> $w1)" \
+  test "${w1:-0}" -gt "${w0:-0}"
+# A "run now" asked on Telegram is dispatched in the background, and Hermes hands its completion
+# back to that chat as one more turn (the cronrun kind); a scheduled run has no asking chat.
+check "... with no model call for the report: $(( $(fc_calls) - c0 )) calls (the 2 of the asking turn), $(( $(fc_botchat_calls) - bc0 )) Bot Chat turns; the manual run's completion notice: $(( $(cronrun_calls) - cr0 )) turn(s)" \
+  test "$(( $(fc_calls) - c0 ))" = 2 -a "$(( $(fc_botchat_calls) - bc0 ))" = 0 -a "$(( $(cronrun_calls) - cr0 ))" -le 1
+echo "the model's view of the turns since the request:"; brain_log | grep -a -E '\[brain\] (kind=|last message:)' | tail -n 10 | cut -c1-220 | sed 's/^/    /'
+check "... recorded as ok, delivered without an error" \
+  bash -c '[ "$0" = ok ] && { [ "$1" = None ] || [ -z "$1" ]; }' "$(fc_job_field "$cjid" 'j.get("last_status")')" "$(fc_job_field "$cjid" 'j.get("last_delivery_error")')"
+
+
+# ---- the upgrade from OpenClaw (D18 upgrade-from-openclaw) -----------------------
+# The previous release runs in a room of its own: its compose files, its bot and
+# proxy images, its scripted model (OpenClaw's tools). It has a first conversation
+# and one schedule, the owner edits SOUL.md, and it takes a hot backup: format 1.
+# Then the new bundle restores that object into an empty DATA_DIR (restore.sh only
+# unpacks) and the new image migrates it at its first start (bot/migrate-openclaw.py).
+step "D18 upgrade-from-openclaw: the previous release (OpenClaw) makes state, a format-1 hot backup, the new image restores and migrates it"
+UP=$HT/upgrade; PREV_REF=${HOSTED_TEST_PREV_REF:-b53f6b6}; PREV_BUNDLE=${HOSTED_TEST_PREV_BUNDLE:-}
+if [ -n "$PREV_BUNDLE" ] && [ -f "$PREV_BUNDLE/images.env" ]; then
+  : "${BOT_IMAGE_PREV:=$(sed -n 's/^BOT_IMAGE=//p' "$PREV_BUNDLE/images.env")}"
+  : "${PROXY_IMAGE_PREV:=$(sed -n 's/^PROXY_IMAGE=//p' "$PREV_BUNDLE/images.env")}"
+fi
+UPGRADE=run
+if [ "${HOSTED_TEST_UPGRADE:-}" = skip ]; then
+  UPGRADE=skip; echo "NOT RUN: the upgrade from OpenClaw (HOSTED_TEST_UPGRADE=skip). A release needs it."
+elif [ -z "${BOT_IMAGE_PREV:-}" ] || [ -z "${PROXY_IMAGE_PREV:-}" ]; then
+  UPGRADE=skip; bad "D18 upgrade-from-openclaw: NOT RUN: set BOT_IMAGE_PREV and PROXY_IMAGE_PREV (or HOSTED_TEST_PREV_BUNDLE) to the last OpenClaw release"
+fi
+if [ "$UPGRADE" = run ]; then
+  dc down 2>&1 | tail -1    # the new stack's port is needed for the old one
+  mkdir -p "$UP/app" "$UP/prev" "$UP/store" "$UP/restore"
+  for f in compose.yaml compose.cathedral.yaml compose.hosted.yaml; do
+    if [ -n "$PREV_BUNDLE" ]; then cp "$PREV_BUNDLE/$f" "$UP/app/$f"; else git -C "$REPO" show "$PREV_REF:$f" > "$UP/app/$f"; fi
+  done
+  git -C "$REPO" archive "$PREV_REF" scripts | tar -x -C "$UP/prev" || bad "cannot read scripts/ at $PREV_REF"
+  # Its overlay's "netns" holder is the official Caddy image, which gVisor (a Cathedral room) cannot
+  # unpack (file capability); it only sleeps, so the pinned Python image stands in.
+  sed -i 's|image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0|image: python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e|' \
+    "$UP/prev/scripts/hosted-test.compose.yaml"
+  BRAIN_IMG_PREV="${BRAIN_IMG}-openclaw"
+  docker build -q -t "$BRAIN_IMG_PREV" "$UP/prev/scripts/scripted-brain" >/dev/null || bad "the previous scripted model did not build"
+  for img in "$BOT_IMAGE_PREV" "$PROXY_IMAGE_PREV"; do
+    docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || bad "cannot pull $img"
+  done
+  RECIPIENT2=$(docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
+    -v "$UP/restore:/k" --entrypoint sh "$BOT_IMG" -c \
+    'umask 077 && age-keygen -o /k/identity.txt 2>/dev/null && chown 1000:1000 /k/identity.txt && age-keygen -y /k/identity.txt')
+  FIX="TAOQ_RECORD=/tmp/taoq-record.json TAOQ_FEED_FIXTURE=/tmp/taoq-feed.json TAOQ_FIXTURE=/tmp/taoq-fixture.json.gz TAOQ_ENDPOINTS=ws://127.0.0.1:9"
+  sed -e "s|^COMPOSE_FILE=.*|COMPOSE_FILE=compose.yaml:compose.cathedral.yaml:compose.hosted.yaml:$UP/prev/scripts/smoke.compose.yaml:$UP/prev/scripts/hosted-test.compose.yaml|" \
+    -e "s|^DATA_DIR=.*|DATA_DIR=$UP/data|" -e "s|^BOT_IMAGE=.*|BOT_IMAGE=$BOT_IMAGE_PREV|" -e "s|^PROXY_IMAGE=.*|PROXY_IMAGE=$PROXY_IMAGE_PREV|" \
+    -e "s|^BRAIN_IMAGE=.*|BRAIN_IMAGE=$BRAIN_IMG_PREV|" -e "s|^BRAIN_TAOQ_ENV=.*|BRAIN_TAOQ_ENV=$FIX|" \
+    -e "s|^BACKUP_AGE_RECIPIENT=.*|BACKUP_AGE_RECIPIENT=$RECIPIENT2|" -e "s|^RESTORE_IDENTITY_FILE=.*|RESTORE_IDENTITY_FILE=$UP/restore/identity.txt|" \
+    -e "s|^HOSTED_TEST_STORE_SCRIPT=.*|HOSTED_TEST_STORE_SCRIPT=$UP/prev/scripts/object-store.py|" -e "s|^HOSTED_TEST_STORE_DIR=.*|HOSTED_TEST_STORE_DIR=$UP/store|" \
+    -e "s|^HOSTED_TEST_TELEGRAM_SCRIPT=.*|HOSTED_TEST_TELEGRAM_SCRIPT=$UP/prev/scripts/telegram-stub.py|" \
+    -e "s|^TELEGRAM_BOT_TOKEN=.*|TELEGRAM_BOT_TOKEN=|" -e "s|^TELEGRAM_ALLOWED_USER_IDS=.*|TELEGRAM_ALLOWED_USER_IDS=|" \
+    -e "s|^HOSTED_TEST_TELEGRAM_API_ROOT=.*|HOSTED_TEST_TELEGRAM_API_ROOT=|" "$APP/.env" > "$UP/app/.env"
+  chmod 600 "$UP/app/.env"
+  wait_mem
+  dcu up -d --no-build 2>&1 | tail -3
+  check "the previous release (OpenClaw, $BOT_IMAGE_PREV) is healthy" wait_healthy dcu
+  rm -f "$JAR"; code=$(sso_post "$(token)")
+  check "signed in to the previous release (got $code)" test "$code" = 303
+  # The previous release's chat API: OpenClaw's model name and the "user" field.
+  chat_prev() { curl -s -b "$JAR" --max-time 600 "$BASE/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"openclaw/default","user":sys.argv[1],"messages":[{"role":"user","content":sys.argv[2]}]}))' "$1" "$2")" |
+    python3 -I -c 'import json,sys
+try: print(json.loads(sys.stdin.read())["choices"][0]["message"]["content"] or "")
+except Exception: print("RAW")'; }
+  dcu exec -T bot sh -c 'cat > /tmp/taoq-fixture.json.gz' < bot/tools/fixtures/finney.json.gz
+  python3 -I -c 'import json,sys
+print(json.dumps({"by_request": {"subnets": json.load(open(sys.argv[1])), "network": json.load(open(sys.argv[2]))}}))' \
+    bot/tools/fixtures/feed-sn70.json bot/tools/fixtures/feed-network.json | dcu exec -T bot sh -c 'cat > /tmp/taoq-feed.json'
+  for _ in $(seq 1 12); do r=$(chat_prev upgrade-memory "Please remember this code word for later: HERON-55. Reply with one short friendly sentence."); [[ "$r" == *HERON-55* ]] && break; sleep 5; done
+  echo "previous release, code word: ${r:0:120}"
+  r=$(chat_prev first-run "Hi"); echo "previous release, greeting: ${r:0:80}..."
+  r=$(chat_prev first-run "Yes please, the daily briefing. My time zone is America/New_York.")
+  echo "previous release, schedule: ${r:0:200}"
+  check "the previous release made its schedule and notes (USER.md time zone, MEMORY.md the Daily briefing job)" \
+    bash -c '[[ "$0" == *"Scheduled: this briefing"* ]] && grep -q "America/New_York" <<< "$1" && grep -q "Daily briefing" <<< "$2"' \
+    "$r" "$(dcu exec -T bot cat /home/node/workspace/USER.md 2>&1)" "$(dcu exec -T bot cat /home/node/workspace/MEMORY.md 2>&1)"
+  dcu exec -T bot sh -c 'printf "\nOwner note: likes haiku.\n" >> /home/node/workspace/SOUL.md'
+  out=$(printf '%s\n' "$STORE/upgrade.tar.age?X-Amz-Signature=$SIGNATURE" |
+    dcu exec -T -e BACKUP_ALLOW_INSECURE_URL=1 bot /opt/fugal-bot/backup.sh hot 2>/dev/null)
+  echo "previous release, hot backup: $out"
+  check "the previous release took a hot backup (OpenClaw, format 1)" bash -c '[[ "$0" == "{\"ok\":true,\"kind\":\"hot\","* ]]' "$out"
+  dcu down -v 2>&1 | tail -1
+  as_root 'rm -rf /t/upgrade/data'
+
+  # The new bundle (this run's compose files and images) on an empty DATA_DIR.
+  sed -i -e "s|^DATA_DIR=.*|DATA_DIR=$UP/data2|" -e "s|^HOSTED_TEST_STORE_DIR=.*|HOSTED_TEST_STORE_DIR=$UP/store|" \
+    -e "s|^BACKUP_AGE_RECIPIENT=.*|BACKUP_AGE_RECIPIENT=$RECIPIENT2|" -e "s|^RESTORE_IDENTITY_FILE=.*|RESTORE_IDENTITY_FILE=$UP/restore/identity.txt|" \
+    -e "s|^TELEGRAM_BOT_TOKEN=.*|TELEGRAM_BOT_TOKEN=|" -e "s|^TELEGRAM_ALLOWED_USER_IDS=.*|TELEGRAM_ALLOWED_USER_IDS=|" \
+    -e "s|^HOSTED_TEST_TELEGRAM_API_ROOT=.*|HOSTED_TEST_TELEGRAM_API_ROOT=|" "$APP/.env"
+  dc up -d --no-build store 2>&1 | tail -1
+  wait_store
+  out=$(printf '%s\n' "$STORE/upgrade.tar.age?X-Amz-Signature=$SIGNATURE" |
+    dc run --rm -T -e BACKUP_ALLOW_INSECURE_URL=1 restore 2>"$HT/tmp/err"); rc=$?
+  echo "restore of the format-1 backup with the new image: exit $rc, $out"
+  [ "$rc" = 0 ] || tail -5 "$HT/tmp/err"
+  check "D18 upgrade-from-openclaw: restore.sh accepts the format-1 backup (exit 0, ok, one line)" \
+    bash -c '[ "$1" = 0 ] && [[ "$0" == "{\"ok\":true,"* ]] && [ "$(printf "%s\n" "$0" | wc -l)" = 1 ]' "$out" "$rc"
+  dc up -d --no-build 2>&1 | tail -3
+  check "D18 upgrade-from-openclaw: the new image starts healthy on the OpenClaw data (the migrator ran first)" wait_healthy
+  START3=$HEALTHY_S
+  dc logs bot 2>&1 | grep -a -i 'migrat' | tail -3 | cut -c1-300 | sed 's/^/    /'
+  marker=$(bot_sh "cat $HH/.fugal-migrated-from-openclaw" 2>&1)
+  echo "migration marker: ${marker:0:400}"
+  check "D18 upgrade-from-openclaw: the migration marker is there and is JSON" \
+    python3 -I -c 'import json,sys; sys.exit(0 if isinstance(json.loads(sys.argv[1]), dict) else 1)' "$marker"
+  soul=$(bot_sh "cat $HH/SOUL.md" 2>&1)
+  check "D18 upgrade-from-openclaw: identity: SOUL.md has the bot's name and the owner's edit" \
+    bash -c '[[ "$0" == *"$1"* && "$0" == *"likes haiku"* ]]' "$soul" "$NAME"
+  check "D18 upgrade-from-openclaw: memory: memories/USER.md has the time zone, memories/MEMORY.md the Daily briefing job" \
+    bot_sh "grep -q 'America/New_York' $HH/memories/USER.md && grep -q 'Daily briefing' $HH/memories/MEMORY.md"
+  mjob=$(hdb jobs | grep -a '"name":"Daily briefing"' | head -1)
+  echo "migrated job: ${mjob:0:400}"
+  mscript=$(python3 -I -c 'import json,sys
+try: print(json.loads(sys.argv[1]).get("script") or "")
+except Exception: print("")' "$mjob")
+  check "D18 upgrade-from-openclaw: the schedule: a Hermes job \"Daily briefing\", cron 0 8 * * *, no_agent, deliver bot-chat (no Telegram here), its script in \$HERMES_HOME/scripts calling taoq-job" \
+    bash -c 'python3 -I -c "import json,sys; j=json.loads(sys.argv[1]); s=j.get(\"schedule\") or {}; sys.exit(0 if s.get(\"expr\")==\"0 8 * * *\" and j.get(\"no_agent\") is True and j.get(\"deliver\")==\"bot-chat\" else 1)" "$0" && [[ "$1" == *taoq-job* ]]' \
+    "${mjob:-null}" "$(bot_sh "cat $HH/scripts/$mscript" 2>/dev/null)"
+  chats=$(bot_sh 'grep -rl "HERON-55" /home/node/workspace/old-chats 2>/dev/null | head -1' 2>&1)
+  # Old chats: exported (old-chats/ holds the old conversation and the marker counts the files),
+  # or skipped (no old-chats/ and the marker's old_chats.skipped gives the reason). Nothing else passes.
+  j2=$(python3 -I -c 'import json,sys
+m = json.loads(sys.argv[1]).get("old_chats") if sys.argv[1].lstrip().startswith("{") else None
+exported = bool(sys.argv[2]); dir_there = sys.argv[3] == "yes"
+if exported and isinstance(m, dict) and isinstance(m.get("exported"), int) and m["exported"] >= 1: print("exported")
+elif not exported and not dir_there and isinstance(m, dict) and isinstance(m.get("skipped"), str) and m["skipped"].strip(): print("skipped")
+else: print("neither: " + json.dumps(m)[:200])' "$marker" "$chats" "$(bot_sh 'test -d /home/node/workspace/old-chats && echo yes || echo no')" 2>&1)
+  check "D18 upgrade-from-openclaw: old chats exported or skipped: $j2" bash -c '[ "$0" = exported ] || [ "$0" = skipped ]' "$j2"
+  check "D18 upgrade-from-openclaw: ~/.openclaw was moved aside to ~/.openclaw-archive-*" \
+    bot_sh 'test ! -e /home/node/.openclaw && ls -d /home/node/.openclaw-archive-* >/dev/null 2>&1'
+  check "D18 upgrade-from-openclaw: AGENTS.md is the Hermes one (names cronjob_manage)" bot_sh 'grep -q cronjob_manage /home/node/workspace/AGENTS.md'
+  rm -f "$JAR"; sso_post "$(token)" >/dev/null
+  reply=$(chat upgrade-after "Please remember this code word for later: KITE-9. Reply with one short friendly sentence.")
+  check "D18 upgrade-from-openclaw: a chat round trip on the migrated bot" bash -c '[[ "$0" == *"code word KITE-9"* ]]' "$reply"
+  before=$(bot_sh "sha256sum $HH/.fugal-migrated-from-openclaw $HH/SOUL.md $HH/memories/*.md" 2>&1; hdb jobs | python3 -I -c 'import json,sys; print(sorted(json.loads(l)["id"] for l in sys.stdin if l.strip()))')
+  dc up -d --no-build --force-recreate bot 2>&1 | tail -1
+  check "healthy after a second start on the migrated data" wait_healthy
+  START4=$HEALTHY_S
+  after=$(bot_sh "sha256sum $HH/.fugal-migrated-from-openclaw $HH/SOUL.md $HH/memories/*.md" 2>&1; hdb jobs | python3 -I -c 'import json,sys; print(sorted(json.loads(l)["id"] for l in sys.stdin if l.strip()))')
+  check "D18 upgrade-from-openclaw: the second start migrates nothing again (marker, SOUL.md, memories and jobs unchanged)" \
+    test -n "$before" -a "$before" = "$after"
+fi
+
 echo
 echo "== numbers"
-echo "start to healthy: ${START1}s (new data directory), ${START2}s (restored), ${START3}s (image upgrade: doctor), ${START4}s (same image)"
+echo "start to healthy: ${START1}s (new data directory), ${START2}s (restored), ${START3:-?}s (upgraded from an OpenClaw backup: migration), ${START4:-?}s (the same data again)"
 echo "hot backup:  $(jget "$HOT_JSON" bytes) bytes in $(jget "$HOT_JSON" seconds) s"
 echo "cold backup: $(jget "$COLD_JSON" bytes) bytes in $(jget "$COLD_JSON" seconds) s"
 echo "restore:     $(jget "$RESTORE_JSON" files) files in $(jget "$RESTORE_JSON" seconds) s"

@@ -7,6 +7,11 @@
 # bundle's images.env, and uploads the log. The three compose files are taken
 # from the bundle, so what is tested is what a room gets. Scripted model only
 # and recorded chain reads (HOSTED_TEST_TAOQ=fixture): no secrets, no paid call.
+#
+# The upgrade-from-OpenClaw test needs the previous release: give the id of the
+# images run that built it (prev_images_run). Its room bundle supplies the old
+# compose files and, through its images.env, BOT_IMAGE_PREV and PROXY_IMAGE_PREV;
+# prev_ref names the commit whose test overlays and scripted model go with it.
 name: hosted-test
 
 on:
@@ -15,6 +20,13 @@ on:
       images_run:
         description: Id of the images workflow run whose room bundle is tested (empty - the latest successful images run on this branch)
         required: false
+      prev_images_run:
+        description: Id of the images run of the previous release (OpenClaw), for the upgrade test (empty - the upgrade step fails as NOT RUN)
+        required: false
+      prev_ref:
+        description: Commit of the previous release (its test overlays and scripted model)
+        required: false
+        default: b53f6b6
   # Also on a change to this file (and nothing else), so the workflow is known
   # to GitHub while it only exists on a branch; tests the branch's latest images run.
   push:
@@ -33,10 +45,29 @@ jobs:
       packages: read   # pull the images by digest
     env:
       IMAGES_RUN: ${{ inputs.images_run }}
+      PREV_IMAGES_RUN: ${{ inputs.prev_images_run }}
+      HOSTED_TEST_PREV_REF: ${{ inputs.prev_ref || 'b53f6b6' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0   # the upgrade test reads the previous release's scripts/ with git archive
+
+      - name: Fetch the previous release's room bundle (upgrade test)
+        if: env.PREV_IMAGES_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          case "$PREV_IMAGES_RUN" in *[!0-9]*) echo "prev_images_run must be a run id (digits)"; exit 1;; esac
+          mkdir ../prev-dl ../prev-bundle
+          gh run download "$PREV_IMAGES_RUN" -p 'fugal-bot-room-*' -D ../prev-dl
+          tgz=$(ls ../prev-dl/*/fugal-bot-room-*.tgz ../prev-dl/fugal-bot-room-*.tgz 2>/dev/null | head -n1)
+          test -n "$tgz"
+          tar -xzf "$tgz" -C ../prev-bundle
+          test "$(grep -c -E '^(BOT|PROXY)_IMAGE=ghcr\.io/[a-z0-9./-]+@sha256:[0-9a-f]{64}$' ../prev-bundle/images.env)" = 2
+          echo "HOSTED_TEST_PREV_BUNDLE=$(cd ../prev-bundle && pwd)" >> "$GITHUB_ENV"
 
       - name: Fetch the room bundle of the images run
         env:
@@ -81,11 +112,16 @@ jobs:
         run: |
           set +e -u
           set -a; . ../bundle/images.env; set +a
+          if [ -n "${HOSTED_TEST_PREV_BUNDLE:-}" ]; then
+            BOT_IMAGE_PREV=$(sed -n 's/^BOT_IMAGE=//p' "$HOSTED_TEST_PREV_BUNDLE/images.env")
+            PROXY_IMAGE_PREV=$(sed -n 's/^PROXY_IMAGE=//p' "$HOSTED_TEST_PREV_BUNDLE/images.env")
+            export BOT_IMAGE_PREV PROXY_IMAGE_PREV
+          fi
           mkdir -p "$RUNNER_TEMP/log"
           scripts/hosted-test.sh --no-build --keep 2>&1 | tee "$RUNNER_TEMP/log/hosted-test.log"
           rc=${PIPESTATUS[0]}
           # --keep leaves the containers up: their logs go into the log artifact.
-          for c in $(docker ps -a --filter label=com.docker.compose.project=fugal-bot-hostedtest --format '{{.Names}}'); do
+          for c in $(for p in fugal-bot-hostedtest fugal-bot-hostedtest-upgrade; do docker ps -a --filter "label=com.docker.compose.project=$p" --format '{{.Names}}'; done); do
             { echo; echo "=================== docker logs $c"; docker logs --tail 400 "$c" 2>&1; } >> "$RUNNER_TEMP/log/containers.log"
           done
           {

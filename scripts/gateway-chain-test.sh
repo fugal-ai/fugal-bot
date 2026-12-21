@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Chain test, Docker only, scripted model, no paid call and no real key:
 #
-#   agent (OpenClaw) -> the bot's model proxy (room mode) -> a model proxy in
+#   agent (Hermes) -> the bot's model proxy (room mode) -> a model proxy in
 #   gateway mode -> the scripted model
 #
 # This is how a hosted bot reaches its model: the room holds only a per-bot
@@ -59,7 +59,8 @@ chat() {   # chat <session-user> <message> -> the assistant text, or the error t
   local out i
   for i in $(seq 1 12); do
     out=$(curl -s -b "$JAR" --max-time 600 "$BASE/v1/chat/completions" -H 'Content-Type: application/json' \
-      -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"openclaw/default","user":sys.argv[1],"messages":[{"role":"user","content":sys.argv[2]}]}))' "$1" "$2")" |
+      -H "X-Hermes-Session-Id: $1" \
+      -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"hermes-agent","messages":[{"role":"user","content":sys.argv[1]}]}))' "$2")" |
       python3 -I -c 'import json,sys
 r=sys.stdin.read()
 try:

@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Bot desktop</title>
+<meta name="referrer" content="no-referrer">
+<!-- The noVNC landing page, baked into the image (root-owned). The VNC password is per data
+     directory, so it is read at open time from vnc-password (a link to ~/.vnc/password.txt), only
+     reachable past the password gate, and handed to noVNC in the URL fragment, which browsers never
+     send to a server. -->
+<p id="m">Opening the bot's desktop&hellip;</p>
+<script>
+fetch("vnc-password", { cache: "no-store", credentials: "same-origin" })
+  .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+  .then((pw) => {
+    location.replace("vnc.html?autoconnect=1&resize=scale&reconnect=1&path=desktop/websockify#password=" +
+      encodeURIComponent(pw.trim()));
+  })
+  .catch(() => { document.getElementById("m").textContent = "The desktop is not ready yet. Reload in a moment."; });
+</script>

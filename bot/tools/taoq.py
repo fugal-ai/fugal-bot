@@ -29,7 +29,7 @@ A value that could not be read is null and named in "unread"; nothing is
 estimated in its place.
 
 Snapshots (for "since last time"): under $TAOQ_DATA_DIR, default
-$OPENCLAW_WORKSPACE_DIR/taoq (the agent's workspace). --no-save skips writing.
+$FUGAL_WORKSPACE/taoq (the agent's workspace, default ~/workspace). --no-save skips writing.
 
 Environment:
     TAOQ_ENDPOINTS   comma-separated wss:// endpoints, tried in order
@@ -402,7 +402,7 @@ def price_notes(subnets: dict, netuids) -> list[str]:
 def data_dir() -> str:
     d = os.environ.get("TAOQ_DATA_DIR")
     if not d:
-        ws = os.environ.get("OPENCLAW_WORKSPACE_DIR") or os.path.join(os.path.expanduser("~"), "workspace")
+        ws = os.environ.get("FUGAL_WORKSPACE") or os.path.join(os.path.expanduser("~"), "workspace")
         d = os.path.join(ws, "taoq")
     return d
 
@@ -482,7 +482,7 @@ def head(r: Reader, t_now: float) -> dict:
 # ("alert") whether there is anything to tell. What is unchanged is listed in
 # one short line and is not to be repeated to the user.
 SEVERITIES = {"info": 0, "warning": 1, "critical": 2}
-NO_REPLY = "NO_REPLY"    # the token OpenClaw's scheduler does not deliver
+NO_REPLY = "NO_REPLY"    # "nothing to tell": bin/taoq-job turns it into no message
 WATCH_NOTE = "Watching from now: I will message you only when something new or worse shows up, or a problem clears."
 
 

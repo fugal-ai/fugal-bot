@@ -1,0 +1,132 @@
+# Fugal Bot locks: Hermes's Managed Scope, copied to /etc/hermes/config.yaml (root:root 0644,
+# directory 0755). Hermes deep-merges this file ON TOP of the bot's own ~/.hermes/config.yaml at
+# every read, one leaf at a time; a list here replaces the user's list whole. The agent runs as uid
+# 1000 and cannot change this file. It is a speed bump, not the security boundary: the container is
+# (see SECURITY-NOTES.md). Keys that depend on the room's environment are written at every start by
+# render-config.py into the user config instead.
+#
+# Every key is in Hermes v1.0.4's hermes_cli/config_defaults.py, or is read by Hermes with a default
+# (skills.creation_nudge_interval: agent/agent_init.py; auxiliary.background_review.max_input_tokens:
+# agent/background_review.py; telegram.unauthorized_dm_behavior: gateway/config_loader.py;
+# mcp_servers: tools/mcp/transport.py).
+# test_render_config.py checks this against the Hermes source when it is present.
+
+# --- nothing unasked: no setup wizard, no guest account, no updates, no installs, no calls home ---
+onboarding: {run: false, profile_build: "off"}
+nous: {guest: false, keepalive_interval_seconds: 0}
+updates: {check: false, pre_update_backup: "off"}
+plugins: {auto_update_check_hours: 0, auto_apply: false}
+security:
+  allow_lazy_installs: false
+  redact_secrets: true
+lsp: {enabled: false, install_strategy: "off"}
+# Search through DuckDuckGo (the ddgs package baked into the image), pages fetched by the bot itself;
+# none of Hermes's keyless third-party search and scraping services.
+web:
+  search_backend: "ddgs"
+  extract_backend: "native"
+  keyless_fallback: false
+  keyless_rescue: false
+# No MCP servers at launch (a reviewed list comes later, by this file). A list here REPLACES the
+# user's map, so Hermes's merged config holds no servers: every reader takes a non-map as none
+# (H:tools/mcp/transport.py _load_mcp_config, H:hermes_cli/mcp_config.py _get_mcp_servers), and
+# save_config drops a pinned key from every write (H:hermes_cli/config.py
+# _strip_managed_keys_for_save), so the Webapp's settings saves cannot store one either.
+# ({} or null would not work: Hermes's deep merge keeps the user's map under those.)
+mcp_servers: []
+tools:
+  connectors: {enabled: false}
+  # Hermes hides rarely used tools behind its tool-search bridge. Its default list, without
+  # cronjob_manage: schedules are a main feature here, and one less round trip per schedule.
+  tool_search:
+    defer:
+      - computer_use
+      - session_search
+      - image_generate
+      - todo_list
+      - process_manage
+      - browser_vault
+      - text_to_speech
+      - drive_preview
+      - gui_tour
+      - desktop_preview
+      - annotate_preview
+      - manage_catalog
+      - show_tip
+      - desktop_project
+      - close_terminal
+      - set_theme
+      - read_terminal
+      - read_window_below
+      - focus_pane
+model_catalog: {enabled: false}
+models_dev: {url: "http://127.0.0.1:9/disabled"}
+telemetry: {shared_metrics: {enabled: false, send: false}}
+monitoring: {gateway_health_export: {enabled: false}}
+auth: {adopt_external_logins: false}
+vault: {onepassword: {enabled: false}, bitwarden: {enabled: false}}
+# Our own desktop (Xvfb :1, noVNC) is the bot's screen; Hermes never starts a second one.
+bot_desktop: {auto_start: false}
+
+# --- sign-in: the proxy presents the per-volume token; no other login method ---
+dashboard:
+  session_token_auth: {enabled: true}
+  oauth: {client_id: "", portal_url: ""}
+  basic_auth: {username: ""}
+
+# --- Telegram: only the owner. start-hermes.sh puts the numeric ids from the controller's
+# TELEGRAM_ALLOWED_USER_IDS into FUGAL_TELEGRAM_OWNER_IDS (and TELEGRAM_ALLOWED_USERS); ${...} in this
+# file expands against the process environment only, and Hermes's config-to-env bridge lets a
+# config allow_from beat the process env, so the list is pinned here, where the agent cannot widen
+# it. Empty = nobody. A stranger gets no answer and no pairing code; no groups; no wildcard grant.
+allow_all_users: false
+gateway:
+  allow_all_users: false
+telegram:
+  unauthorized_dm_behavior: "ignore"
+  dm_policy: "allowlist"
+  group_policy: "disabled"
+  allow_from: "${FUGAL_TELEGRAM_OWNER_IDS}"
+  group_allow_from: ""
+  group_allowed_chats: ""
+  allowed_chats: "0"
+  guest_mode: false
+
+# --- SQLite: Hermes sees the bind-mounted home as a cross-VM file system and gives up WAL anyway
+# (measured in a gVisor room); rollback journal explicitly, so a backup never meets a -wal file ---
+database:
+  journal_mode: "delete"
+
+# --- self-learning on, first-party only: skills the agent writes go to ~/.hermes/skills ---
+skills:
+  external_dirs: ["/opt/fugal-bot/skills"]
+  create_dir: ""
+  project_discovery: false
+  inline_shell: false
+  guard_agent_created: true
+  write_approval: false
+  ledger: true
+  creation_nudge_interval: 10
+curator: {enabled: true, consolidate: false, prune_builtins: false}
+memory: {memory_enabled: true, user_profile_enabled: true, nudge_interval: 10}
+auxiliary:
+  # The review after a user's turn replays the conversation; this caps what one review may send.
+  background_review: {enabled: true, max_input_tokens: 40000}
+# A running scheduled job may not schedule more jobs. The owner's chats can (cronjob_manage).
+cron: {allow_agent_scheduling: false}
+approvals:
+  # Speed bumps against the agent widening its own install. The rest of approvals.* follows
+  # EXEC_MODE and is written by render-config.py.
+  deny:
+    - "*hermes skills install*"
+    - "*hermes plugins install*"
+    - "*hermes update*"
+    - "*hermes setup*"
+    - "*hermes config set*"
+    - "*HERMES_MANAGED_DIR*"
+    - "*/opt/hermes/.venv/bin/pip*"
+    - "*uv pip install*--python*/opt/hermes*"
+    # A debug report uploads logs (chat content included) to Nous; MCP servers are not available
+    # (the Webapp's routes for both are refused by the proxy).
+    - "*hermes debug share*"
+    - "*hermes mcp*"

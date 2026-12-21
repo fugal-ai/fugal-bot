@@ -59,10 +59,8 @@ Optional, for a bot that should introduce itself and be backed up (all in
 ```
 BOT_DISPLAY_NAME=<name>
 BOT_EMOJI=<one emoji>
-UI_ACCENT_COLOR=#2f6fed
 SEED_WORKSPACE=1
 OWNER_WALLET_SS58=<the owner's public address>
-BACKGROUND_MODEL_USE=off
 BACKUP_AGE_RECIPIENT=age1...        # the public key; the private key stays with you
 ```
 
@@ -125,8 +123,10 @@ With the bundle a room needs no copy of this repository: the three compose
 files, the four lines of `images.env` and your own settings in `.env` are
 enough (`scripts/hosted-test.sh` starts a bot from exactly that).
 
-**Starting: never `up --wait`.** In real rooms a start took between 276 and
-621 seconds, and when it takes more than about 6 minutes Docker reports the
+**Starting: never `up --wait`.** In real rooms a start of the earlier
+(OpenClaw) image took between 276 and 621 seconds; Hermes's start time in a
+room has not been measured separately yet, so allow the same. When a start takes
+more than about 6 minutes Docker reports the
 bot as `unhealthy` for a while before it turns `healthy` by itself (the
 health check of the images published up to 2026-11-22 allows a 300-second
 start period and then six tries; later images allow 900 seconds).
@@ -191,13 +191,20 @@ docker compose run --rm --no-deps -T -v /work/restore/identity.txt:/run/backup.k
     --entrypoint /opt/fugal-bot/restore.sh bot /run/backup.key    < the GET URL
 ```
 
-and delete the identity file. The file must be readable by uid 1000, the
-bot's user. `restore.sh` refuses a data directory that already holds files
+and delete the identity file. `volume-init` also makes the sign-in token for
+the data directory (it is not part of a backup). `restore.sh` accepts this
+release's backups (format 2) and those of the earlier OpenClaw releases
+(format 1); a format-1 backup is unpacked as it is and moved to Hermes at the
+bot's next start ("Moving a bot from OpenClaw to Hermes" below).
+The file must be readable by uid 1000, the bot's user. `restore.sh` refuses a data directory that already holds files
 unless it is given `--force`. While the identity is in the room, Cathedral's
 operator can read it.
 
-Not yet run in a real room: both scripts (they were tested on an ordinary
-Docker host and in the shared-loopback test layout), and scratch space: a hot
+Run in Cathedral rooms (gVisor, `sealed-4x8`, 2026-12-21): this release's
+hot and cold backups, a restore into an empty data directory, and a format-1
+backup from the last OpenClaw release restored and migrated (all checks
+passed; see "Measured in rooms"). Their times were not recorded. Not
+measured in a real room: scratch space: a hot
 backup writes about twice the data's size under `/tmp` inside the bot's
 container, which is on the room's own disk, not on `/workspace`.
 
@@ -278,20 +285,29 @@ What the profile does:
   The commands, their input, output and exit codes are in "Controller
   contract" below.
 
-Tested: the three files together with Compose 2.33.0 and dummy values
-(`docker compose config`; with the profile the services are `volume-init`,
-`bot`, `modelproxy`, `gate`, `proxy`, `tunnel`); cloudflared's flags and its
-metrics address without a network connection; the sign-in, the framing rules
-and the cookie in `scripts/smoke.sh`, in both layouts, behind a stand-in for
-the site and for Cloudflare; and the whole hosted set of files, started from a
-directory that holds nothing but the bundle and a `.env`, in
-`scripts/hosted-test.sh` (sign-in, chat, name and colour in the frame,
-desktop, hot and cold backup, the data directory deleted, restore, start). A
-named tunnel was run in a real room by hand with the same command minus
-`--metrics` (it connects under gVisor with `--protocol http2`; the token was
-not found on the metrics port). **Not run:** this overlay's `tunnel` service
-itself (it needs a real Cloudflare token; only its definition is checked),
-and the sign-in, `backup` and `restore` in a real room.
+**Hermes release: tested in Cathedral rooms** (gVisor, `sealed-4x8`,
+2026-12-21, images built in the room, scripted model). `scripts/smoke.sh`
+passed with 238 checks and no failure. `scripts/hosted-test.sh` (sign-in by
+one-time token, the bot framed on a stand-in site over HTTPS, chat, desktop,
+hot and cold backup, the data directory deleted, restore, start, Telegram,
+the upgrade from OpenClaw) had one failing check in each of two runs. In the
+second, a message sent from the framed Webapp after a reload with stale
+cookies never reached the agent; the same check passed in the other runs.
+That one is open.
+
+Tested with the earlier (OpenClaw) release, on the same gate, proxy and
+compose layout: the three files together with Compose 2.33.0 and dummy values
+(`docker compose config`); cloudflared's flags and its metrics address
+without a network connection; the sign-in, the framing rules and the cookie
+in `scripts/smoke.sh`, in both layouts, behind a stand-in for the site and
+for Cloudflare; and the whole hosted set of files in `scripts/hosted-test.sh`
+(sign-in, chat, desktop, hot and cold backup, the data directory deleted,
+restore, start). A named tunnel was run in a real room by hand with the same
+command minus `--metrics` (it connects under gVisor with `--protocol http2`;
+the token was not found on the metrics port). **Not run:** this overlay's
+`tunnel` service itself (it needs a real Cloudflare token; only its
+definition is checked). The sign-in, `backup` and `restore` have since run
+in a real room with the Hermes release (above).
 
 ## Controller contract
 
@@ -370,14 +386,16 @@ docker compose run --rm -T restore --force /run/restore/identity.txt   < the GET
 `/work/restore/identity.txt` is the default place on the host;
 `RESTORE_IDENTITY_FILE` in `.env` names another. Inside the container it is
 always `/run/restore/identity.txt`, which is why that path follows `--force`.
-`restore` runs `volume-init` first, so `DATA_DIR` gets its layout even when
-it came back empty.
+`restore` runs `volume-init` first, so `DATA_DIR` gets its layout and its
+sign-in token even when it came back empty. Both backup formats are accepted:
+2 (this release) and 1 (the earlier OpenClaw releases, moved to Hermes at the
+next start).
 
 Standard output is exactly one line of JSON; Docker's and compose's own
 messages go to standard error.
 
 ```
-backup   {"ok":true,"kind":"hot"|"cold","format":1,"bytes":N,"sha256":"...","seconds":S,"openclaw":"<version>"}
+backup   {"ok":true,"kind":"hot"|"cold","format":2,"bytes":N,"sha256":"...","seconds":S,"agent":"hermes","version":"<Hermes version>"}
 restore  {"ok":true,"kind":"hot"|"cold","created":"<when the backup was made>","bytes":N,"sha256":"...","files":N,"seconds":S}
 either   {"ok":false,"error":"<what went wrong>"}
 ```
@@ -409,74 +427,117 @@ one the size of the compressed archive, a restore the encrypted object plus
 the decrypted archive.
 
 Not part of a backup, so new after a restore: the model proxy's usage
-counters, the VNC password, caches, and everything that lives only in `.env`.
+counters, the sign-in token, the VNC password, caches, and everything that
+lives only in `.env`.
 `README.md`, "Back up and restore", has the full list.
 
-## Measured in rooms (2026-11-23, `sealed-4x8`, published images, test model)
+## Moving a bot from OpenClaw to Hermes
 
-- **Faster start (2026-11-23, later; images of e20571d, controller with a
-  second Docker daemon on `/work`, real model).** `openclaw doctor --fix` now
-  runs only at the first start of an image on a data directory
-  (`bot/start-gateway.sh`): a new bot's gateway was listening 38 s after the
-  container started, up -> healthy 73 s. A new bot: create -> running
-  **4 min 47 s** (pull of all images 144 s on the second daemon, `up` 39 s,
-  healthy 73 s), then a real first conversation (greeting 1 call; daily stake
-  report 6 calls; job isolated, light context; BOOTSTRAP.md retired). A user
-  restart: **5 min 35 s** in all, the address unavailable for **4 min 46 s**
-  (cold backup 9 s, room swap 18 s, pull 159 s, `up` 38 s, healthy 88 s).
-  Before: 6.7 to 14.5 min for a new bot and about 12 min for a restart.
-  Locally (`scripts/hosted-test.sh`): healthy 16-29 s without doctor, 81 s
-  at the first start after an image change (doctor runs once).
+Each bot moves on its own, through the controller's normal recreate. Nothing
+in the controller changes. The recreate prepares the new room while the old
+one still serves, but from the old room's `down` until the new bot is healthy
+the bot is offline: the old room stops and takes its backup first, then the
+new room restores and starts. A failed first start therefore means an outage
+until the bot is rolled back (below). Rehearse on a test bot first.
 
-- **Start is slow.** From `up -d` to a healthy bot took 276 to 621 s, most of
-  it reading a freshly unpacked image; pulling and unpacking the bot image
-  took another 4 to 8 minutes. Whatever starts the bot must wait at least 15
-  minutes and must not treat a slow start as a failure. The image's health
-  check now allows 900 s before it counts failures (it was 300 s, and a
-  start that took longer was shown as `unhealthy` on its way to healthy).
-  Nothing was found that makes the start itself shorter: keeping Node's
-  compile cache on the data directory was tried locally and was slower
-  (73 to 78 s against 66 s), because the image already carries one.
-- **Memory.** The bot container used 1.65 GB idle, 2.3 to 3.0 GB with its
-  browser open and peaked at 3.33 GB during a browser check, against the 4 GB
-  limit (`BOT_MEM_LIMIT=4g`). Do not lower the limit, and do not turn on
-  anything that keeps a second browser or a large model in memory. A hot
-  backup runs OpenClaw's command-line program next to the gateway: about
-  0.3 GB more for the seconds it takes (323 MB measured locally), which
-  still fits under 4 GB at that peak, with little to spare.
+1. The old room (OpenClaw image) takes its backup, format 1. Keep that object:
+   it is the rollback point. Copy it to a key the bucket's lifecycle rule
+   skips: the controller's rule deletes backups after 35 days
+   (`backup_lifecycle_days`), which a bot on Hermes for longer would outlive.
+2. The new room runs `volume-init` (which makes the sign-in token) and
+   `restore.sh --force`. Format 1 is accepted and unpacked as it is.
+3. At the first start the entrypoint finds OpenClaw's data
+   (`~/.openclaw/openclaw.json`) without the migration marker and runs the
+   migrator (`bot/migrate-openclaw.py`) once, before seeding and before Hermes
+   starts. It moves the identity (`IDENTITY.md` and `SOUL.md` become
+   `~/.hermes/SOUL.md`), `USER.md`, `MEMORY.md` and the dated memory notes
+   into `~/.hermes/memories/`, an edited `AGENTS.md` aside as
+   `~/workspace/AGENTS.openclaw.md`, and the bot's known schedules (daily
+   briefing, stake report, subnet, hotkey and champion watches, weekly brief)
+   into Hermes's own job store. Old chats are exported as files to
+   `~/workspace/old-chats/` where that is simple, otherwise they start fresh.
+   OpenClaw's folder is kept aside as `~/.openclaw-archive-<date>` and left
+   out of backups after 30 days. The migrator writes a marker
+   (`~/.hermes/.fugal-migrated-from-openclaw`), so it never runs twice.
+4. Hermes starts, the bot turns healthy, and the controller switches the
+   tunnel as usual.
+
+If the migrator fails, the bot does not start and its log says why; the old
+room's backup is untouched.
+
+**Rollback of one bot:** a restore job back to the last OpenClaw release
+(room bundle and `BOT_IMAGE`) that names the format-1 backup kept in step 1 by
+its key. A plain recreate back to the OpenClaw bundle fails: it restores the
+format-2 backup the Hermes room wrote, and OpenClaw's `restore.sh` refuses
+format 2. Anything done on Hermes since the switch is lost. Tell the owner
+this before the switch. The last OpenClaw bundle and image stay on
+the controller's shelf until the switch is called done.
+
+## Measured in rooms
+
+**Hermes (this release)**, measured on 2026-12-21 in `sealed-4x8` rooms
+under gVisor, with images built in the room:
+
+- **Build.** An early bot image (Hermes plus the desktop and the search
+  library) was 3.6 GB and took about 25 minutes to build cold in a room. The
+  four release images together took about 50 minutes. Most of the time is
+  package installation and layer export under gVisor, so release images are
+  built in CI and pulled into rooms.
+- **Memory.** The early image used 0.66 GiB idle and 1.47 GiB with Chromium
+  open (cgroup usage; gVisor exposes no peak). Sampled every 5 s through the
+  full test suites, the release image peaked at 690 to 725 MB against a
+  2,560 MiB limit and at 683 MB against 4 GiB, with no OOM kill and no
+  restart.
+- **Databases.** Hermes sees the bind-mounted home as a cross-VM filesystem
+  and does not use WAL there; the bot sets the rollback journal explicitly,
+  so a backup never meets a `-wal` file.
+- **Room limit.** After about three hours of container churn a room ran out
+  of kernel keys and could start no new container. Keep one room to two full
+  test suites.
+- **Not measured yet:** pull time, `up -d` to healthy, backup, restore and
+  first-start migration times.
+
+The numbers below were measured with the earlier OpenClaw image (2026-11-23,
+`sealed-4x8`, published images). They are kept because the room, the desktop
+and the controller's steps are the same; the agent's own times are not.
+
+- **Start.** From `up -d` to a healthy bot took 276 to 621 s with the
+  earlier image, most of it reading a freshly unpacked image; pulling and
+  unpacking the bot image took another 4 to 8 minutes. Whatever starts the
+  bot must wait at least 15 minutes and must not treat a slow start as a
+  failure. The image's health check allows 900 s before it counts failures.
+  A user restart of a hosted bot (cold backup 9 s, room swap 18 s, pull
+  159 s, `up` 38 s, healthy 88 s) took 5 min 35 s in all.
+- **Memory.** The earlier bot container used 1.65 GB idle, 2.3 to 3.0 GB
+  with its browser open and peaked at 3.33 GB during a browser check, against
+  the 4 GB limit (`BOT_MEM_LIMIT=4g`). Hermes measured lower (above), but
+  only in test suites; lower the limit only after watching real use.
 - **Desktop in a browser tab.** Through a Cloudflare tunnel an idle
-  `/desktop/` connection was closed after 125 s. The desktop bridge now sends
-  a websocket ping every 30 s (`websockify --heartbeat=30`), which kept an
-  idle session open in a room.
-- **Desktop panel in the web chat.** It failed in rooms with "gateway host
-  desktop is unavailable at 127.0.0.1:5900": the VNC server took 1.1 to 1.9 s
-  to greet a new connection and OpenClaw allows 1.5 s for the whole
-  handshake, with no setting for it. The VNC server now greets connections
-  from their own thread (`x11vnc -threads`). Locally that took the handshake
-  from 200-390 ms (400-890 ms with the container held to 0.3 CPU) to about
-  100 ms in both cases. **Not yet confirmed in a room.**
-- **The agent's browser in a room** (a real bot, real model, from OpenClaw's
-  own records): starting Chromium and opening a heavy JavaScript page 21 s
-  (12 s of it the browser start), later navigations 4 to 15 s, a snapshot or
-  a `text` read about 1 s. Locally, without gVisor: 16 to 17 s for the first
-  open, 4 s for a snapshot, under 1 s for `text`. So the browser works under
-  gVisor and is not slow enough to hit a time limit. Locally, taostats.io's
-  subnet page answered the agent's browser with a bot check ("Couldn't verify
-  your browser") and no figures; in the room the snapshot of that page had
-  the same size (711 characters), the page text was not read there. Its home
-  page loaded locally.
+  `/desktop/` connection was closed after 125 s. The desktop bridge sends a
+  websocket ping every 30 s (`websockify --heartbeat=30`), which kept an idle
+  session open in a room. The VNC server greets connections from their own
+  thread (`x11vnc -threads`).
+- **The browser under gVisor** (a real bot, real model): starting Chromium
+  and opening a heavy JavaScript page 21 s (12 s of it the browser start),
+  later navigations 4 to 15 s. So a browser works under gVisor and is not
+  slow enough to hit a time limit. taostats.io's subnet page answers
+  automated browsers with a bot check; chain questions go to `taoq` instead.
 
 ## What differs from the default layout, and what is untested
 
-- All services share the room's network namespace. The gateway therefore
-  accepts the proxy's identity header from `127.0.0.1`, so any process in the
-  room, including the agent's own shell, could present it. The agent already
-  runs inside the gateway with the same rights, so this widens access only
-  for other processes in the room (there are none besides ours).
+- All services share the room's network namespace. The Webapp and the agent
+  API then listen on `127.0.0.1`, so any process in the room, including the
+  agent's own shell, can call them. The agent can already do so with its own
+  sign-in token, so this widens access only for other processes in the room
+  (there are none besides ours). `SECURITY-NOTES.md`, "The sign-in token".
 - Every listener binds to `127.0.0.1` (proxy 8080, health 8081, gate 9000,
-  model proxy 9001, gateway 18789 and OpenClaw's neighbouring ports, noVNC
-  6080, VNC 5900, cloudflared metrics 2000). Only the tunnel publishes
-  anything.
+  model proxy 9001, Hermes Webapp 9120, agent API 8642, noVNC 6080, VNC 5900,
+  cloudflared metrics 2000). Only the tunnel publishes anything. Hermes's
+  listeners must never bind `0.0.0.0`: there Hermes accepts any `Host` and
+  `Origin`.
+- The sign-in token lives outside the bot's home, in `DATA_DIR/proxy/` (the
+  proxy's copy) and `DATA_DIR/hermes-auth/` (the bot's copy, mounted
+  read-only at `/run/hermes-auth`). It is not in `.env` and not in a backup.
 - The model proxy (`modelproxy`, `127.0.0.1:9001`) holds the model key; the
   agent is configured with `http://127.0.0.1:9001/v1` and a placeholder. In
   this layout there is no network separation around it: every process in the
@@ -487,10 +548,12 @@ counters, the VNC password, caches, and everything that lives only in `.env`.
 - Seen working in a real room so far: the overlay validates with Compose
   2.33, the `Dockerfile.nocap` proxy image builds (archive checksum passed),
   the python-alpine helper image pulls.
-- Tested locally: the loopback wiring (all services in one shared network
-  namespace on an ordinary Docker host, `scripts/loopback-test.compose.yaml`),
-  including the model proxy on `127.0.0.1:9001`, and the quick tunnel on the
-  default layout.
-- Not yet confirmed in a real room: the bot image build under gVisor,
+- Tested locally with the earlier (OpenClaw) release: the loopback wiring
+  (all services in one shared network namespace on an ordinary Docker host,
+  `scripts/loopback-test.compose.yaml`), including the model proxy on
+  `127.0.0.1:9001`, and the quick tunnel on the default layout. With Hermes:
+  not run yet.
+- Seen working in a real room with Hermes: the bot image build under gVisor
+  and the agent's visible Chromium on the desktop. Not yet confirmed:
   `DATA_DIR` bind mounts on `/workspace` (Cathedral reports that they work for
-  data and SQLite), the cold-start time, and Chromium under gVisor.
+  data and SQLite) and the cold-start time.

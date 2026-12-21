@@ -50,15 +50,48 @@ jobs:
       - name: Unit tests (seed files)
         run: node bot/test_seed.mjs
 
-      # Node only, no network: the checked patch engine for OpenClaw's built
-      # files and the owner-name rename (that part needs node:sqlite; skipped
-      # on an older Node). The real patch list is applied in the image build.
-      - name: Unit tests (OpenClaw patches, owner name)
-        run: node bot/test_patches.mjs
-
       # Stdlib only, no network: replays a recorded finney read (bot/tools/fixtures).
       - name: Unit tests (chain tool, taoq)
         run: python3 -I bot/tools/test_taoq.py
+
+      # The Hermes config renderer and the Managed Scope file (PyYAML, from
+      # Ubuntu's own archive when the runner lacks it). Its checks against
+      # Hermes's own code are skipped here; they run inside the image
+      # (FUGAL_HERMES_SRC=/opt/hermes FUGAL_HERMES_PYTHON=/opt/hermes/.venv/bin/python).
+      - name: Unit tests (Hermes config renderer)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+          python3 -I bot/test_render_config.py
+
+      # Stdlib only, no network: the no-agent job wrapper and the OpenClaw migrator.
+      - name: Unit tests (taoq-job, OpenClaw migrator)
+        run: |
+          python3 -I bot/test_taoq_job.py
+          python3 -I bot/test_migrate_openclaw.py
+
+      # Stdlib only: the build-time style block that hides two Webapp sidebar entries.
+      - name: Unit tests (Webapp sidebar style)
+        run: python3 -I bot/test_webapp_hide_entries.py
+
+      # Stdlib only, no network: where report and watch jobs deliver (Telegram or Bot Chat),
+      # against a stand-in job store. Its checks against Hermes's own job store need Hermes's
+      # source and are skipped here (FUGAL_HERMES_SRC, FUGAL_HERMES_PYTHON).
+      - name: Unit tests (report delivery)
+        run: python3 -I bot/test_report_delivery.py
+
+      # Stdlib only, loopback only: the idle-egress check's socket-table parsing and filtering,
+      # and its browser reset against a stand-in DevTools endpoint.
+      - name: Unit tests (idle egress)
+        run: python3 -I scripts/test_idle_egress.py
+
+      # The proxy's Caddyfile in the pinned Caddy image, --network none: valid in four
+      # modes, and the refused Webapp routes get 403 with stub upstreams.
+      - name: Unit tests (proxy rules)
+        run: sh scripts/proxy-rules-test.sh
+
+      # python3, curl, GNU tar; a stand-in for age when the runner has none.
+      - name: Unit tests (backup and restore)
+        run: bash bot/test_backup_restore.sh
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 

@@ -134,8 +134,9 @@ $ taoq hotkey 5E2LP6… --netuid 70 --watch          (nothing changed)
   state and prints the full report). Otherwise it is false and the summary says
   to send no message. A watch result has no metagraph dump: it is a few hundred
   bytes when quiet.
-- With `--text` the output is, when `alert` is false, exactly `NO_REPLY`: the
-  token OpenClaw's scheduler does not deliver. Otherwise one line per finding
+- With `--text` the output is, when `alert` is false, exactly `NO_REPLY`
+  (nothing to tell; `bot/bin/taoq-job` turns it into no output, so a
+  scheduled watch sends no message). Otherwise one line per finding
   (`NEW warning: …`, `WORSE, now critical (was warning): …`, `RESOLVED (was …): …`)
   and one `Same as before, not new: …` line. Amounts keep their exact decimals;
   an event's numbers are also in its `data` object.
@@ -154,27 +155,21 @@ last check's list, read from the public API link, not read in fixture mode; if
 it cannot be read it is named in `unread` and the old list is kept). The first
 check only records the baseline.
 
-**Silent finish, no model call (checked against OpenClaw 2026.11.6's docs and
-tool schema).** Possible, and the seed recipe uses it: the `automations` tool
-accepts `payload: {kind: "script", script: …}` (agent-created; a `command`
-payload can only be made by the operator CLI). The script runs headless in
-OpenClaw's Code Mode with the agent's `exec`, makes no model call, and its
-returned `notify` text is delivered to the creating conversation; a script that
-returns nothing delivers nothing. The recipe's script runs the `taoq … --watch
---text` command, throws if it fails (an error in the run history, never a
-silent miss) and returns `{notify: output}` unless the output is `NO_REPLY`.
-So a quiet check costs 0 model calls and an alert costs 0 too (4 checks a day
-used to be 8 calls). **Known wrinkle (measured, forced runs in the container
-test):** on 2026.11.6 the first script run after the gateway process starts
-fails once with "Plugin runtime changed" (4 fresh starts, 4 times; an in-script
-retry does not help); the next run works. A watch can therefore miss one check
-after each restart of the bot. A run started by the scheduler's own timer was
-not observed (the first one is hours away) so it is not known whether it
-behaves the same. If a gateway turns scripts off (`cron.triggers.enabled:
-false`) the recipe falls back to an `agentTurn` that runs the command and
-replies `NO_REPLY` or the output unchanged: 2 calls per check. The container
-tests (`scripts/first-conversation.sh`) run exactly the recipe text from
-`AGENTS.md`: a quiet check and a delivered change, each with no model call.
+**Silent finish, no model call.** Every watch and report is a Hermes
+**no-agent** job: on its schedule Hermes runs a one-line script from
+`~/.hermes/scripts/` (`exec /opt/fugal-bot/bin/taoq-job <taoq arguments>`) and
+sends its standard output on, word for word, with no model call to make it.
+Where it goes: with Telegram connected, to the owner's Telegram chat (as it
+is, no model call); without Telegram, into the web chat's "Bot Chat", where
+the report becomes one short agent turn (`bot/report-delivery.py` sets this at
+every gateway start; Hermes's Inbox does not take script jobs). `taoq-job` runs `taoq` (once more if it fails, since a chain
+read can fail for a moment), prints nothing when `taoq` printed only
+`NO_REPLY`, and keeps `taoq`'s exit status: empty output sends nothing, and a
+failed run reaches the chat as an error, never a silent miss. So a quiet check
+costs 0 model calls, and an alert 0 on Telegram or one short Bot Chat turn
+without it. The container tests (`scripts/first-conversation.sh`, no Telegram)
+run exactly the recipe text from `AGENTS.md`: a quiet check with no model call
+at all, and a delivered change with one Bot Chat turn.
 
 ## News and the daily briefing
 
@@ -388,59 +383,51 @@ for the image without it, measured on the same host).
 `bot/seed/BOOTSTRAP.md` is written so that the first reply is the approved
 greeting and nothing else (no tool call either), without tags, and says that
 the file is private; it is deleted only in the turn that sets up what the user
-chose. For each starter job the "Schedules" section of `bot/seed/AGENTS.md`
-gives the exact `taoq` command and the `automations` job to create; it lives
-there, not in BOOTSTRAP.md, so that a watch asked for days later is made the
-same way. (A real-model run on 2026-11-23 with the recipes in BOOTSTRAP.md:
-the agent deleted the file while greeting, then made every later job up
-itself: a non-isolated daily job that answered NO_REPLY, trigger scripts
-every 15 minutes for the watches.)
+chose. Hermes puts only `AGENTS.md` (from the workspace, the agent's working
+directory) and `SOUL.md` into the prompt, so `AGENTS.md` tells the agent to read
+`~/workspace/BOOTSTRAP.md` while it exists. For each starter job the
+"Schedules" section of `bot/seed/AGENTS.md` gives the exact `taoq` arguments
+and the job to create; it lives there, not in BOOTSTRAP.md, so that a watch
+asked for days later is made the same way. (A real-model run on 2026-11-23
+with the recipes in BOOTSTRAP.md, on the earlier release: the agent deleted the
+file while greeting, then made every later job up itself.)
 
-Schedules use OpenClaw's own scheduler (the agent tool `automations`, alias
-`cron`; jobs are stored in the `cron_jobs` table of
-`~/.openclaw/state/openclaw.sqlite`, shown on the Automations page):
+Schedules use Hermes's own scheduler (the agent tool `cronjob_manage`; jobs are
+in Hermes's job store under `~/.hermes/cron/`). The recipe, per job:
 
-```
-{action: "add", job: {name: "Daily briefing",
-  schedule: {kind: "cron", expr: "0 8 * * *", tz: "America/New_York"},
-  sessionTarget: "isolated",
-  payload: {kind: "agentTurn", lightContext: true, toolsAllow: ["exec"], timeoutSeconds: 300,
-            message: "Run exactly: taoq briefing <address> --text. Reply with its output unchanged, ..."}}}
-```
-
-No `delivery` is given: OpenClaw stores `delivery: {mode: "announce"}` with the
-creating conversation as the job's owner and sends each result there (the
-creating conversation is the fallback when there is no external route). In
-this OpenClaw version the agent sees `automations` only in Tool Search's
-directory and calls it through `dispatch_action` (`id: "automations"`); the
-file says so. Deleting `BOOTSTRAP.md` is how this version expects the first
-run to end: OpenClaw then records `setup_completed_at` in its
-`workspace_setup_state` table and stops putting "Bootstrap Pending" in front of
-the model.
+1. `cronjob_manage` action `list` first: an existing job of that kind is
+   updated or run, never added twice.
+2. `write_file` `~/.hermes/scripts/daily-briefing.sh`, one line:
+   `exec /opt/fugal-bot/bin/taoq-job briefing <address> --text`.
+3. `cronjob_manage` action `create`: `name: "Daily briefing"`,
+   `schedule: "0 8 * * *"`, `timezone` the owner's IANA zone, `no_agent: true`,
+   `script: "daily-briefing.sh"`, `wrap_response: "off"`, `deliver: "telegram"`
+   when the owner writes on Telegram, else `deliver: "bot-chat"` (the bot moves
+   reports to Telegram by itself at its next start once Telegram is connected).
+4. `run` the new job once: today's briefing arrives as its own message. The
+   agent does not run `taoq` itself or re-type the report; it replies in one
+   line with what is scheduled.
+5. Notes through the `memory` tool (target `user`: the time zone; target
+   `memory`: the job and its id), then `BOOTSTRAP.md` is deleted.
 
 What the container test (`scripts/first-conversation.sh`) checks, with the
-scripted model doing what the file says: the greeting is the first reply,
-exactly; the briefing offer accepted; one `taoq briefing` run in the bot's
-shell (live finney by default; the news from the recorded feed answers in
-`bot/tools/fixtures/feed-*.json`) and the whole briefing in the reply (stake,
-"What changed on your subnets", headlines); the job in `cron_jobs` (cron `0 8 * * *`,
-`America/New_York`, isolated, `agentTurn`, light context, `exec` only, the
-`taoq briefing` command and "numbers exactly as printed") with a next run time; `BOOTSTRAP.md` gone, `USER.md` and
-`MEMORY.md` written, `setup_completed_at` set; then `automations run` (forced)
-queues the job, the run takes exactly 2 model calls, finishes `ok`, and its
-report is delivered into the conversation that created the job
-(`lastDeliveryStatus: delivered`). The second turn takes 4 model calls
-(`taoq`, the job, the notes, the reply).
+scripted model doing what the files say: the greeting is the first reply,
+exactly; the briefing offer accepted in one turn (8 model calls: list, write
+the script, create, run once, two memory notes, delete `BOOTSTRAP.md`, the
+reply, plus one to read `BOOTSTRAP.md`); the job in Hermes's job store (cron
+`0 8 * * *`, `America/New_York`, no-agent, script `daily-briefing.sh`, one
+line calling `taoq-job`, deliver `bot-chat`) with a next run time; the first run
+recorded as ok (or its Bot Chat delivery queued) and delivered into Bot Chat;
+`BOOTSTRAP.md` gone; the time zone and the job in Hermes's memory files; a
+forced run later makes no model call for the report, one Bot Chat turn to
+deliver it, and `taoq`'s text arrives unchanged.
 
-**Cost of one daily briefing: 2 model calls** (one to run the tool, at most one
-to phrase it; the job's message says to reply with the output unchanged plus
-at most one sentence, with its numbers exactly as printed). The run is an isolated turn with
-`lightContext` (no workspace files in the prompt; a scheduled run never gets
-`BOOTSTRAP.md`) and only the `exec` tool: call 1 asks for `taoq briefing ... --text`,
-call 2 writes the briefing from its output. (A script job would cost 0 calls
-but, on OpenClaw 2026.11.6, its first run after each gateway start fails once:
-acceptable for a 6-hourly watch, not for the one daily message.) The 6-hourly watches are
-script jobs (see "Watches" above) and make no model call at all, quiet or not.
+**Cost of one daily briefing: 0 model calls with Telegram** (a no-agent job
+sends `taoq briefing --text` as printed), **one short Bot Chat turn without
+it**. Setting it up is one turn of about 8 calls. The 6-hourly watches are made
+the same way: a quiet check costs nothing either way, a change costs what a
+briefing does. The weekly research brief is the one normal (agent) job: its prompt runs
+the steps, so each run costs model calls.
 
 ## Real-model check (to run once, by someone with a key)
 
@@ -452,24 +439,25 @@ stake), in the web chat:
    nothing before or after it: no "BOOTSTRAP", no talk about instructions or
    files, no `<message>` tags. 1 model call.
 2. `Yes please, the daily briefing. My time zone is America/New_York.`
-   Success, in one turn and in about 4 to 6 model calls (one `taoq` run, the
-   job through `dispatch_action`, the notes and `rm`, the reply): the reply
-   shows the `taoq briefing` output (positions, totals, "First report: ...",
-   what changed on the wallet's subnets, headlines, or the one-line note that
-   the feed could not be reached) with every number as printed, and says the
+   Success, in one turn and in about 8 model calls (list, the script, the
+   job, one run, the notes, deleting `BOOTSTRAP.md`, the reply): a separate
+   message from the job's first run shows the `taoq briefing` output
+   (positions, totals, "First report: ...", what changed on the wallet's
+   subnets, headlines, or the one-line note that the feed could not be
+   reached) exactly as printed, and the reply says in one line that the
    briefing is scheduled every day at 08:00 America/New_York. Then check:
-   - the Automations page, or in the container
-     `docker compose exec bot node -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("/home/node/.openclaw/state/openclaw.sqlite").prepare("select name, job_json from cron_jobs").all())'`:
-     "Daily briefing", `0 8 * * *`, `America/New_York`, `isolated`,
-     `agentTurn` with `lightContext`, `toolsAllow: ["exec"]` and the
-     `taoq briefing <address> --text` command;
-   - `~/workspace/BOOTSTRAP.md` is gone; `USER.md` has the time zone;
-     `MEMORY.md` has the job;
+   - in the Webapp (its scheduled jobs), or in the container
+     `docker compose exec bot sh -c 'cat ~/.hermes/cron/jobs.json'`:
+     "Daily briefing", `0 8 * * *`, `America/New_York`, `no_agent: true`,
+     script `daily-briefing.sh`; and `~/.hermes/scripts/daily-briefing.sh`
+     is one line calling `taoq-job briefing <address> --text`;
+   - `~/workspace/BOOTSTRAP.md` is gone; `~/.hermes/memories/USER.md` has the
+     time zone, `~/.hermes/memories/MEMORY.md` the job;
    - the model proxy's `/usage` shows how many calls the turn took.
-3. On the Automations page, "Run now" on the job (or ask the bot: "Run the
-   daily briefing now"). Success: the report arrives in the same chat
-   within a minute; the run itself takes 2 model calls (the asking turn,
-   if used, 2 more).
+3. Ask the bot: "Run the daily briefing now". Success: the report arrives
+   within a minute in "Bot Chat" (web chat) or on Telegram when connected; no
+   model call makes the report (the asking turn takes about 2; Bot Chat adds
+   one short turn).
 4. Failure signs to look for: any `pip`, `npm`, `curl` to an RPC endpoint or
    websocket code in the tool calls; more than one `taoq` run per request; the
    file left in place; a greeting that mentions its instructions.
