@@ -287,6 +287,17 @@ for p in /api/skills/hub/install /api/hermes/update /api/dashboard/agent-plugins
 done
 code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X PUT -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}' "$BASE/api/messaging/platforms/telegram")
 check "D8 no-installs: saving messaging credentials from the Webapp is refused at the proxy (got $code)" test "$code" = 403
+for sfs in same-site cross-site; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Sec-Fetch-Site: $sfs" -H 'Sec-Fetch-Mode: navigate' "$BASE/api/auth/me")
+  check "webapp-origin: a $sfs navigation to /api, with the cookie, is refused at the proxy (got $code)" test "$code" = 403
+done
+cookies=$(curl -s -o /dev/null -D - -b "$JAR" "$BASE/api/auth/me" | tr -d '\r' | grep -i '^set-cookie:' | grep -i -c 'hermes' || true)
+check "webapp-cookies: no Hermes cookie reaches the browser ($cookies Set-Cookie lines name one)" test "$cookies" = 0
+wsh=$(curl -s -o /dev/null -D - -b "$JAR" --max-time 4 --http1.1 -H "Origin: $BASE" \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: c21va2UtdGVzdC1rZXkxMg==' \
+  -H 'Sec-WebSocket-Protocol: hermes-gateway-v1, ticket.not-a-ticket' "$BASE/api/ws?native_dial=browser&ticket=not-a-ticket" | tr -d '\r')
+check "webapp-socket: the chat socket opens through the proxy despite a stale ticket, naming hermes-gateway-v1 ($(head -1 <<< "$wsh"))" \
+  bash -c '[[ "$0" == "HTTP/1.1 101"* ]] && grep -q -i -x "sec-websocket-protocol: hermes-gateway-v1" <<< "$0"' "$wsh"
 rm -f "$JAR.h" "$JAR.b"
 
 step "D18 chat-api: a model reply through the agent API and the model proxy ($BRAIN brain, model $(envval MODEL_NAME)) + token counters"
