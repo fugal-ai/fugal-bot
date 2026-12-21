@@ -21,6 +21,8 @@
 #         BACKUP_UPLOAD_TIMEOUT  seconds allowed for the upload (default 900)
 #         BACKUP_PYTHON          the Python with sqlite3 (default: Hermes's
 #                                /opt/hermes/.venv/bin/python, else python3)
+#         BACKUP_DB_SECONDS      time budget per database copy (default 120)
+#         BACKUP_PLAN_SECONDS    hard limit for all database copies (default 1800)
 # stdout: one line of JSON:
 #         {"ok":true,"kind":"hot","format":2,"bytes":N,"sha256":"...","seconds":S,"agent":"hermes","version":"..."}
 #         (bytes and sha256 describe the encrypted object that was uploaded),
@@ -35,10 +37,16 @@
 # restore.sh puts it back. Format 1 was the OpenClaw image's; restore.sh still
 # takes it (the migrator converts it at the next start).
 #
-# Left out, because they are caches or are made again at start (the list is
-# below): ~/.cache, ~/.npm, Hermes's cache/ (its throwaway browser profiles
-# live there), logs/, pending/ and lock files, the Bot Desktop browser's
-# caches, the VNC password, and an archived OpenClaw directory
+# Left out (the lists are below): inside ~/.hermes, what Hermes's own backup
+# leaves out (H:hermes_cli/backup.py:85-160): browser profiles (Chromium holds
+# their databases locked; regenerable), backups/snapshots/checkpoints,
+# downloaded runtimes (models, runtimes, node, installs, tools), dependency
+# trees and build caches, credential caches, and cache/ except the media sent
+# to or from the user and the citations ledger (images, audio, videos,
+# documents, screenshots, citations, generated); plus logs/, pending/,
+# telemetry/, lock files and this container's runtime state (gateway.pid,
+# cron.pid, processes.json, gateway_state.json). Outside it: ~/.cache, ~/.npm,
+# the VNC password, OpenClaw's caches, and an archived OpenClaw directory
 # (~/.openclaw-archive-YYYYMMDD) once it is more than 30 days old.
 # Never in a backup because they are not in the bot's home directory at all:
 # the sign-in token (/run/hermes-auth), the model proxy's usage counters, the
@@ -118,33 +126,26 @@ bot_answers() {
 [ ! -e "$DATA/$STAGED" ] || die "$DATA holds $STAGED, a name this script needs for itself; move it away first"
 WORK=$(mktemp -d "${BACKUP_TMPDIR:-${TMPDIR:-/tmp}}/fugal-bot-backup.XXXXXXXX") || die "cannot create a scratch directory"
 
-# Caches and things that are made again at start. These are tar member names,
+# Caches and things that are made again at start, outside ~/.hermes (the plan
+# step below lists what to leave out inside it). These are tar member names,
 # matched from the start of the name; "*" also matches "/".
 cat > "$WORK/excludes" <<'EOF'
 ./.cache
 ./.npm
 ./.vnc
-./.hermes/cache
-./.hermes/logs
-./.hermes/pending
-./.hermes/*.lock
 ./.openclaw/tmp
 ./.openclaw/logs
 ./.openclaw/plugin-skills
 ./.openclaw/*.tmp-*
 EOF
-# Chromium's caches inside a browser profile (user-data-dir). Hermes's
-# throwaway profiles are under .hermes/cache (left out above).
-# VERIFY-SPIKE: the Bot Desktop's persistent profile is
-# $HERMES_HOME/bot-desktop/browser-profile (H:browser/desktop_profile.py:25-31,
-# H:bots/desktop/runtime.py:76-77); confirm in a room which profile browser_exec
-# actually keeps on disk. A wrong path here only makes the backup bigger.
-for root in ./.hermes/bot-desktop/browser-profile './.openclaw/browser/*' './.openclaw-archive-*/browser/*'; do
+# Chromium's caches in an OpenClaw browser profile (a restored, not yet
+# migrated directory, or the archive the migrator set aside).
+for root in './.openclaw/browser/*' './.openclaw-archive-*/browser/*'; do
   for c in Cache 'Code Cache' GPUCache GPUPersistentCache DawnWebGPUCache DawnGraphiteCache GrShaderCache \
       GraphiteDawnCache ShaderCache 'Service Worker/CacheStorage' 'Service Worker/ScriptCache' \
       component_crx_cache extensions_crx_cache OptimizationGuideModelsManifest optimization_guide_model_store \
       'Safe Browsing' Crashpad 'BrowserMetrics*' 'Singleton*'; do
-    printf '%s/%s\n%s/*/%s\n' "$root" "$c" "$root" "$c" >> "$WORK/excludes"
+    printf '%s/%s\n' "$root" "$c" >> "$WORK/excludes"
   done
 done
 # The OpenClaw directory the migrator set aside: kept in backups for 30 days
@@ -176,71 +177,136 @@ with open(file, "w") as f:
   "$WORK/$MANIFEST" "$KIND" "$FORMAT" "$HERMES_VERSION"
 
 MEMBERS=(-C "$WORK" "./$MANIFEST" -C "$DATA" .)
-TAR_LIVE=()
 TRANSFORM=()
 if [ "$KIND" = cold ]; then
   # A copy of SQLite files that are being written is not a backup.
   if why=$(bot_answers); then
     die "the bot is running ($why): stop it first, or take a hot backup"
   fi
-else
-  mkdir -p "$WORK/stage/$STAGED"
-  # One consistent copy per database, checked with SQLite's quick_check.
-  # Writes the member names to stage and the live names to leave out
-  # (the database and its -wal, -shm and -journal files).
-  "$PY" -I - "$DATA" "$WORK/stage/$STAGED" "$WORK/staged" "$WORK/excludes-live" 2> "$WORK/db.err" <<'PY' \
-    || die "could not copy the databases: $(tail -c 400 "$WORK/db.err" | tr '\n' ' ')"
-import os, sqlite3, sys, urllib.parse
-data, stage, staged_list, live_list = sys.argv[1:]
+fi
+mkdir -p "$WORK/stage/$STAGED"
+# The plan for ~/.hermes, by the rules of Hermes's own backup
+# (H:hermes_cli/backup.py:85-160): what to leave out ($WORK/excludes-hermes)
+# and, for a hot backup, one consistent copy of each SQLite database (*.db,
+# *.sqlite, *.sqlite3) by SQLite's online backup API, checked with quick_check
+# ($WORK/staged; the live file and its -wal/-shm/-journal are left out). It
+# never enters a directory it leaves out: Chromium keeps its profile databases
+# exclusively locked, and a copy of a locked database waits for ever. Each
+# database also has a time budget (BACKUP_DB_SECONDS, default 120) and the
+# whole step a hard limit (BACKUP_PLAN_SECONDS, default 1800): past either the
+# backup fails with an error, it does not hang.
+set +e
+timeout -k 5 "${BACKUP_PLAN_SECONDS:-1800}" "$PY" -I - "$KIND" "$DATA" "$WORK/stage/$STAGED" "$WORK/staged" \
+    "$WORK/excludes-hermes" > /dev/null 2> "$WORK/plan.err" <<'PY'
+import os, sqlite3, sys, time, urllib.parse
+kind, data, stage, staged_list, excl_list = sys.argv[1:]
+budget = float(os.environ.get("BACKUP_DB_SECONDS") or 120)
 root = os.path.join(data, ".hermes")
-SKIP_TOP = {"cache", "logs", "pending"}   # left out of the backup anyway
+# Left out at any depth, at the root of ~/.hermes only, and inside cache/.
+ANY_DEPTH = {"__pycache__", ".git", "node_modules", "backups", "state-snapshots", "checkpoints",
+             "browser-profiles", "browser-profile", ".venv", "venv", "site-packages",
+             ".cache", ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+ROOT_DIRS = {"hermes-agent", "models", "runtimes", "node", ".disk_reserve", "installs", "tools",
+             "browser_profiles", "portal-recovery", "lost+found", "logs", "pending", "telemetry"}
+ROOT_FILES = {"bws_cache.json", "bws_cache.enc.json", "op_cache.json", "photon-sidecar.json", ".disk_reserve"}
+# cache/ keeps only media sent to or from the user and the citations ledger.
+KEPT_CACHE = {"images", "audio", "videos", "documents", "screenshots", "citations", "generated"}
+# Runtime state of this container only (Hermes clears it in its own s6 boot,
+# which we do not use: H:hermes_cli/container_boot.py:44,352).
+NAMES = {".backup.lock", "gateway.pid", "cron.pid", "processes.json", "gateway_state.json", "gateway.lock"}
+PREFIXES = ("state.db.pre-update-emergency-", "state.db.replaced-")
+SQLITE = (".db", ".sqlite", ".sqlite3")
 GLOB = str.maketrans({"[": "[[]", "*": "[*]", "?": "[?]"})
-staged, live = [], []
-for dirpath, dirnames, filenames in os.walk(root):
-    if dirpath == root:
-        dirnames[:] = [d for d in dirnames if d not in SKIP_TOP]
-    dirnames.sort()
-    for name in sorted(filenames):
-        if not name.endswith(".db"):
-            continue
-        src = os.path.join(dirpath, name)
-        rel = os.path.relpath(src, data)
-        # A name tar's pattern or list syntax cannot carry is copied as a plain file.
-        if any(c in rel for c in "\n\\") or os.path.islink(src) or not os.path.isfile(src):
-            continue
-        with open(src, "rb") as f:
-            if f.read(16) != b"SQLite format 3\x00":
-                continue   # empty or not SQLite: a plain file
-        dst = os.path.join(stage, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        s = sqlite3.connect("file:" + urllib.parse.quote(src) + "?mode=ro", uri=True, timeout=60)
+excl, staged = [], []
+
+
+def pattern(rel):
+    return None if any(c in rel for c in "\n\\") else "./" + rel.translate(GLOB)
+
+
+def leave_out(rel):
+    p = pattern(rel)
+    if p:
+        excl.append(p)
+
+
+def snapshot(src, rel):
+    dst = os.path.join(stage, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    deadline = time.monotonic() + budget
+
+    def progress(status, remaining, total):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"{rel} was not copied within {budget:g} s (it stays locked or busy)")
+    s = sqlite3.connect("file:" + urllib.parse.quote(src) + "?mode=ro", uri=True, timeout=min(5.0, budget))
+    try:
+        d = sqlite3.connect(dst)
         try:
-            d = sqlite3.connect(dst)
-            try:
-                s.backup(d)
-                check = d.execute("PRAGMA quick_check").fetchone()[0]
-            finally:
-                d.close()
+            s.backup(d, pages=1024, progress=progress, sleep=0.1)
+            check = d.execute("PRAGMA quick_check").fetchone()[0]
         finally:
-            s.close()
-        if check != "ok":
-            sys.exit(f"{rel}: the copy failed SQLite's quick_check ({check})")
-        os.chmod(dst, os.stat(src).st_mode & 0o777)
-        staged.append(f"./{os.path.basename(stage)}/{rel}")
-        pat = "./" + rel.translate(GLOB)
-        live += [pat, pat + "-wal", pat + "-shm", pat + "-journal"]
+            d.close()
+    finally:
+        s.close()
+    if check != "ok":
+        sys.exit(f"{rel}: the copy failed SQLite's quick_check ({check})")
+    os.chmod(dst, os.stat(src).st_mode & 0o777)
+    staged.append(f"./{os.path.basename(stage)}/{rel}")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        leave_out(rel + suffix)
+
+
+try:
+    for dirpath, dirnames, filenames in os.walk(root):
+        sub = os.path.relpath(dirpath, root)
+        top, in_cache = sub == ".", sub == "cache"
+        keep = []
+        for d in sorted(dirnames):
+            rel = os.path.normpath(os.path.join(sub, d))
+            if (d in ANY_DEPTH or (top and d in ROOT_DIRS) or rel == os.path.join("runtime", "provider-plugins")
+                    or (in_cache and d not in KEPT_CACHE) or ".retired-wal-" in d or d.startswith(PREFIXES)):
+                leave_out(os.path.join(".hermes", rel))
+            else:
+                keep.append(d)
+        dirnames[:] = keep
+        for n in sorted(filenames):
+            rel = os.path.join(".hermes", os.path.normpath(os.path.join(sub, n)))
+            if (n in NAMES or n.endswith((".pyc", ".pyo")) or n.startswith(PREFIXES) or in_cache
+                    or (top and (n in ROOT_FILES or n.endswith(".lock")))):
+                leave_out(rel)
+                continue
+            src = os.path.join(dirpath, n)
+            if kind != "hot" or not n.endswith(SQLITE) or pattern(rel) is None:
+                continue
+            if os.path.islink(src) or not os.path.isfile(src):
+                continue
+            with open(src, "rb") as f:
+                if f.read(16) != b"SQLite format 3\x00":
+                    continue   # empty or not SQLite: a plain file
+            snapshot(src, rel)
+except (TimeoutError, sqlite3.Error, OSError) as e:
+    sys.exit(f"{e.__class__.__name__}: {e}")
 with open(staged_list, "w") as f:
     f.writelines(m + "\n" for m in staged)
-with open(live_list, "w") as f:
-    f.writelines(p + "\n" for p in live)
+with open(excl_list, "w") as f:
+    f.writelines(p + "\n" for p in excl)
 PY
-  if [ -s "$WORK/staged" ]; then
-    MEMBERS+=(-C "$WORK/stage" --verbatim-files-from -T "$WORK/staged")
-    TRANSFORM=(--transform "s,^\./$STAGED/,./,")
-  fi
+RC=$?
+set -e
+case "$RC" in
+  0) ;;
+  124|137) die "copying the databases took longer than ${BACKUP_PLAN_SECONDS:-1800} s; nothing was uploaded" ;;
+  *) die "could not copy the databases: $(tail -c 400 "$WORK/plan.err" | tr '\n' ' ')" ;;
+esac
+if [ -s "$WORK/staged" ]; then
+  MEMBERS+=(-C "$WORK/stage" --verbatim-files-from -T "$WORK/staged")
+  TRANSFORM=(--transform "s,^\./$STAGED/,./,")
+fi
+TAR_LIVE=(--exclude-from="$WORK/excludes-hermes")
+if [ "$KIND" = hot ]; then
   # The rest belongs to a running bot: a file may change or vanish while it is
   # read. Not an error here; it is one for a stopped bot.
-  TAR_LIVE=(--exclude-from="$WORK/excludes-live" --ignore-failed-read --warning=no-file-changed --warning=no-file-removed)
+  TAR_LIVE+=(--ignore-failed-read --warning=no-file-changed --warning=no-file-removed)
 fi
 
 set +e

@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # bash arrays and [[ ]]: never sh
 # Unit test for bot/backup.sh and bot/restore.sh, without Docker:
 #   bash bot/test_backup_restore.sh
 # Runs both scripts on a throwaway data directory (a fake Hermes home with
@@ -12,7 +13,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
 T=$(mktemp -d "${TMPDIR:-/tmp}/fugal-backup-test.XXXXXXXX")
 PIDS=()
-cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$T"; }
+cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; [ -n "${KEEP_T:-}" ] || rm -rf "$T"; }
 trap cleanup EXIT
 FAILED=0; N=0; NF=0
 pass() { N=$((N + 1)); echo "PASS  $*"; }
@@ -70,7 +71,8 @@ fi
 
 # --- a fake Hermes home ----------------------------------------------------------
 D=$T/home
-mkdir -p "$D"/.hermes/{memories,logs,cache/browser/chromium/x,plugin-data/p,bot-desktop/browser-profile/Default/Cache} \
+mkdir -p "$D"/.hermes/{memories,logs,cache/browser/chromium/x,cache/images,cache/documents,cache/model_catalog,plugin-data/p} \
+  "$D"/.hermes/{bot-desktop/browser-profile/Default/Cache,browser-profiles/p1,backups,checkpoints/c,models,installs/x,telemetry/shared_metrics} \
   "$D"/workspace "$D"/.cache/pip "$D/.openclaw-archive-20200101/state" "$D/.openclaw-archive-$(date -u +%Y%m%d)/state"
 echo "model: {provider: bot}" > "$D/.hermes/config.yaml"
 CANARY="canary-$RANDOM-$RANDOM"
@@ -81,6 +83,16 @@ echo lock > "$D/.hermes/gateway.lock"
 echo tmp > "$D/.hermes/cache/browser/chromium/x/Cookies"
 echo cache > "$D/.hermes/bot-desktop/browser-profile/Default/Cache/data_0"
 echo jar > "$D/.hermes/bot-desktop/browser-profile/Default/Cookies"
+echo png > "$D/.hermes/cache/images/photo.png"
+echo pdf > "$D/.hermes/cache/documents/report.pdf"
+echo catalog > "$D/.hermes/cache/model_catalog/models.json"
+echo spill > "$D/.hermes/cache/tool-output.txt"
+for f in gateway.pid cron.pid processes.json gateway_state.json; do echo 1 > "$D/.hermes/$f"; done
+echo zip > "$D/.hermes/backups/old.zip"
+echo c > "$D/.hermes/checkpoints/c/x"
+echo w > "$D/.hermes/models/weights.bin"
+echo i > "$D/.hermes/installs/x/y"
+echo '{}' > "$D/.hermes/bws_cache.json"
 echo pip > "$D/.cache/pip/x"
 echo old > "$D/.openclaw-archive-20200101/state/x"
 echo new > "$D/.openclaw-archive-$(date -u +%Y%m%d)/state/x"
@@ -89,7 +101,8 @@ echo "not a database" > "$D/.hermes/notes.db"
 python3 -I - "$D/.hermes" <<'PY'
 import os, sqlite3, sys
 h = sys.argv[1]
-for rel in ("shared-state.db", "plugin-data/p/response_store.db", "cache/skipped.db"):
+for rel in ("shared-state.db", "plugin-data/p/response_store.db", "cache/skipped.db", "projects.sqlite",
+            "telemetry/shared_metrics/metrics.sqlite3", "browser-profiles/p1/Cookies.db"):
     c = sqlite3.connect(os.path.join(h, rel))
     c.execute("create table t (v text)"); c.execute("insert into t values ('row')"); c.commit(); c.close()
     os.chmod(os.path.join(h, rel), 0o600)
@@ -132,10 +145,14 @@ check "the archive holds the manifest, the databases, the workspace" \
   bash -c 'for m in ./FUGAL-BOT-BACKUP.json ./.hermes/state.db ./.hermes/shared-state.db ./.hermes/plugin-data/p/response_store.db ./workspace/backup-canary.txt ./.hermes/config.yaml ./.hermes/notes.db ./.hermes/empty.db; do grep -q -x -F -- "$m" <<< "$0" || { echo "missing $m"; exit 1; }; done' "$M"
 check "each database is in it once, with no -wal/-shm beside it, and no staging name" \
   bash -c '[ "$(grep -c -x -F ./.hermes/state.db <<< "$0")" = 1 ] && ! grep -q -E -- "-(wal|shm|journal)$|fugal-backup-staged" <<< "$0"' "$M"
-check "caches, logs, locks and the VNC password are left out" \
-  bash -c '! grep -q -E "^\./(\.cache|\.vnc|\.hermes/(cache|logs)|\.hermes/gateway\.lock)" <<< "$0"' "$M"
-check "the Bot Desktop browser's cache is left out, its cookies kept" \
-  bash -c '! grep -q "browser-profile/Default/Cache" <<< "$0" && grep -q -x -F ./.hermes/bot-desktop/browser-profile/Default/Cookies <<< "$0"' "$M"
+check "caches, logs, locks, runtime state and the VNC password are left out" \
+  bash -c '! grep -q -E "^\./(\.cache|\.vnc|\.hermes/(cache/.|logs|telemetry|gateway\.lock|gateway\.pid|cron\.pid|processes\.json|gateway_state\.json|bws_cache\.json))" <<< "$1" ' _ "$(grep -v -E "^\./\.hermes/cache/(images|documents)(/|$)" <<< "$M")"
+check "cache/ keeps the user's media (images, documents) and nothing else" \
+  bash -c 'grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0" && grep -q -x -F ./.hermes/cache/documents/report.pdf <<< "$0" && ! grep -q -E "cache/(browser|model_catalog|skipped\.db|tool-output)" <<< "$0"' "$M"
+check "what Hermes's own backup leaves out is left out (browser profiles, backups, checkpoints, models, installs)" \
+  bash -c '! grep -q -E "^\./\.hermes/(bot-desktop/browser-profile|browser-profiles|backups|checkpoints|models|installs)/" <<< "$0"' "$M"
+check "a SQLite file not named .db is copied consistently too (projects.sqlite)" \
+  bash -c '[ "$(grep -c -x -F ./.hermes/projects.sqlite <<< "$0")" = 1 ]' "$M"
 check "an OpenClaw archive older than 30 days is left out, a recent one kept" \
   bash -c '! grep -q "openclaw-archive-20200101" <<< "$0" && grep -q "openclaw-archive-$1/state/x" <<< "$0"' "$M" "$(date -u +%Y%m%d)"
 manifest=$(tar -xzf "$T/m.tar.gz" -O ./FUGAL-BOT-BACKUP.json)
@@ -192,13 +209,48 @@ out=$(run_backup cold "$STORE/cold.tar.age")
 echo "      cold -> ${out:0:200}"
 check "cold backup of the stopped bot: ok, format 2" bash -c '[[ "$0" == "{\"ok\":true,\"kind\":\"cold\",\"format\":2,"* ]]' "$out"
 CM=$(members "$STORE_DIR/cold.tar.age")
-check "the cold archive holds the databases as they are (no staging)" \
-  bash -c 'grep -q -x -F ./.hermes/state.db <<< "$0" && ! grep -q fugal-backup-staged <<< "$0" && ! grep -q -E "^\./\.hermes/(cache|logs)" <<< "$0"' "$CM"
+check "the cold archive holds the databases as they are (no staging), by the same rules" \
+  bash -c 'grep -q -x -F ./.hermes/state.db <<< "$0" && ! grep -q fugal-backup-staged <<< "$0" && ! grep -q -E "^\./\.hermes/(cache/browser|logs/|gateway\.pid|browser-profiles/)" <<< "$0" && grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0"' "$CM"
 echo stray > "$R/stray-file.txt"
 out=$(run_restore "$R" "$STORE/cold.tar.age" --force "$T/identity.txt")
 check "restore --force from the cold backup: ok, kind cold" bash -c '[[ "$0" == "{\"ok\":true,\"kind\":\"cold\","* ]]' "$out"
 check "--force replaced what was there" \
   bash -c '[ ! -e "$0/stray-file.txt" ] && [ "$(cat "$0/workspace/backup-canary.txt")" = "$1" ]' "$R" "$CANARY"
+
+# --- locked databases: a clean error, never a hang ----------------------------------
+lock_db() {   # lock_db <path> <ready file>: hold an exclusive lock on a database, as Chromium does
+  python3 -I - "$1" "$2" <<'PY' & PIDS+=($!)
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("pragma locking_mode=exclusive"); c.execute("create table if not exists t (v)")
+c.execute("begin exclusive"); c.execute("insert into t values (1)")
+open(sys.argv[2], "w").close()
+time.sleep(120)
+PY
+  LOCKER=${PIDS[-1]}
+  for _ in $(seq 1 50); do [ -e "$2" ] && break; sleep 0.1; done
+}
+mkdir -p "$D/.hermes/bot-desktop/browser-profile/Default"
+lock_db "$D/.hermes/bot-desktop/browser-profile/Default/heavy_ad_intervention_opt_out.db" "$T/lock1"
+t0=$(date +%s)
+out=$(BACKUP_DB_SECONDS=3 run_backup hot "$STORE/locked1.tar.age")
+check "an exclusively locked database inside a browser profile is never touched: ok in $(( $(date +%s) - t0 )) s" \
+  bash -c '[[ "$0" == "{\"ok\":true,"* ]] && [ "$1" -lt 20 ]' "$out" "$(( $(date +%s) - t0 ))"
+kill "$LOCKER"; wait "$LOCKER" 2>/dev/null
+lock_db "$D/.hermes/kanban.db" "$T/lock2"
+t0=$(date +%s)
+out=$(BACKUP_DB_SECONDS=2 run_backup hot "$STORE/locked2.tar.age")
+el=$(( $(date +%s) - t0 ))
+echo "      locked kanban.db -> ${out:0:200} (${el} s)"
+check "a Hermes database that stays locked fails the backup cleanly within its budget (${el} s), nothing uploaded" \
+  bash -c '[[ "$0" == *"\"ok\":false"*"kanban.db was not copied within 2 s"* ]] && [ "$1" -lt 20 ] && [ ! -e "$2" ]' "$out" "$el" "$STORE_DIR/locked2.tar.age"
+t0=$(date +%s)
+out=$(BACKUP_DB_SECONDS=600 BACKUP_PLAN_SECONDS=3 run_backup hot "$STORE/locked3.tar.age")
+el=$(( $(date +%s) - t0 ))
+check "the hard limit on the whole copy step holds too (${el} s)" \
+  bash -c '[[ "$0" == *"\"ok\":false"*"took longer than 3 s"* ]] && [ "$1" -lt 20 ]' "$out" "$el"
+kill "$LOCKER"; wait "$LOCKER" 2>/dev/null
+rm -f "$D/.hermes/kanban.db"
 
 # --- format 1 (the OpenClaw image's backups) and others ------------------------------
 mkbackup() {   # mkbackup <name> <manifest json>: a backup object with an OpenClaw home in it
