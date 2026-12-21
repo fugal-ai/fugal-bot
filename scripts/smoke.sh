@@ -427,7 +427,7 @@ if [ "$SEED_TEST" = 1 ]; then
     echo "(not a new data directory, so BOOTSTRAP.md was not seeded at this start; --fresh checks the first-run files)"
   fi
   blog=$(brain_log)
-  agent_lines=$(grep -a -E '\[brain\] kind=(chat|review) ' <<< "$blog")
+  agent_lines=$(grep -a -E '\[brain\] kind=(chat|review|botchat) ' <<< "$blog")
   with=$(grep -a -c -F '"chat_template_kwargs":{"enable_thinking":false}' <<< "$agent_lines")
   all=$(grep -a -c . <<< "$agent_lines")
   check "every agent request so far carried the MODEL_EXTRA_BODY field ($with of $all)" test "$with" -gt 0 -a "$with" = "$all"

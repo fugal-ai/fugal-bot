@@ -479,7 +479,7 @@ check "the agent used its shell and its browser" bash -c '[[ "$0" == *SCRIPTED-B
 check "the shell command ran (its file is in the reply, no tool error)" \
   bash -c '[[ "$0" == *"created by the bot'"'"'s shell"* && "$0" != *'"'"'"status": "error"'"'"'* ]]' "$reply"
 blog=$(dc logs brain 2>&1)
-agent_lines=$(grep -a -E '\[brain\] kind=(chat|review) ' <<< "$blog")
+agent_lines=$(grep -a -E '\[brain\] kind=(chat|review|botchat) ' <<< "$blog")
 with=$(grep -a -c -F '"chat_template_kwargs":{"enable_thinking":false}' <<< "$agent_lines"); all=$(grep -a -c . <<< "$agent_lines")
 check "every agent request carried the MODEL_EXTRA_BODY field from .env ($with of $all)" test "$with" -gt 0 -a "$with" = "$all"
 check "every agent request carried max_tokens=4096 from MODEL_MAX_TOKENS ($(grep -a -c 'max_tokens=4096 ' <<< "$agent_lines") of $all)" \
@@ -674,9 +674,10 @@ sed -i -e "s/^TELEGRAM_BOT_TOKEN=.*/TELEGRAM_BOT_TOKEN=123456:hosted-test-not-a-
 dc up -d --no-build bot 2>&1 | tail -1
 check "bot and proxy healthy with Telegram on" wait_healthy
 tgcfg=$(rendered '[(c.get("telegram") or {}).get("extra", {}).get("base_url")]')
-tgusers=$(agent_env TELEGRAM_ALLOWED_USERS)
+tgusers=$(agent_env TELEGRAM_ALLOWED_USERS); tghome=$(agent_env TELEGRAM_HOME_CHANNEL)
 check "Telegram: telegram.extra.base_url is the stand-in ($tgcfg), the agent's allowlist is exactly the owner ($tgusers)" \
   test "$tgcfg" = "[\"$TG\"]" -a "$tgusers" = "$TG_OWNER"
+check "Telegram: the home channel, where reports go, is the owner's own chat ($tghome)" test "$tghome" = "$TG_OWNER"
 tgleak=$(bot_sh "grep -l -F 'hosted-test-not-a-real-token' $HH/config.yaml $HH/.env $HH/auth.json 2>/dev/null" 2>&1)
 check "Telegram: the bot token is written into no file of HERMES_HOME (config.yaml, .env, auth.json)${tgleak:+: $tgleak}" test -z "$tgleak"
 tg() { dc exec -T bot curl -s -m 15 "$@"; }
@@ -713,11 +714,12 @@ tgreply=$(python3 -I -c 'import json,sys; t=[m.get("text") or "" for m in json.l
 echo "reply on Telegram: ${tgreply:0:300}"
 cjob=$(fc_job | grep -a '"name":"Champion watch"' | head -1)
 echo "the job: ${cjob:0:500}"
-check "the owner's request on Telegram made the job with cronjob_manage: \"Champion watch\", cron 0 */6 * * *, no_agent, script champion-watch.sh running taoq-job uids 70 --watch --text" \
+check "the owner's request on Telegram made the job with cronjob_manage: \"Champion watch\", cron 0 */6 * * *, no_agent, script champion-watch.sh running taoq-job uids 70 --watch --text, deliver telegram" \
   python3 -I -c '
 import json, sys
 j = json.loads(sys.argv[1]); s = j.get("schedule") or {}
 ok = (j.get("enabled") is True and s.get("expr") == "0 */6 * * *" and j.get("no_agent") is True and j.get("script") == "champion-watch.sh"
+      and j.get("deliver") == "telegram"
       and "taoq-job uids 70 --watch --text" in sys.argv[2])
 sys.exit(0 if ok else 1)' "${cjob:-null}" "$(bot_sh "cat $HH/scripts/champion-watch.sh" 2>/dev/null)"
 check "the reply went back to the owner on Telegram, and it is not a refusal" \
@@ -837,8 +839,8 @@ print(json.dumps({"by_request": {"subnets": json.load(open(sys.argv[1])), "netwo
   mscript=$(python3 -I -c 'import json,sys
 try: print(json.loads(sys.argv[1]).get("script") or "")
 except Exception: print("")' "$mjob")
-  check "D18 upgrade-from-openclaw: the schedule: a Hermes job \"Daily briefing\", cron 0 8 * * *, no_agent, its script in \$HERMES_HOME/scripts calling taoq-job" \
-    bash -c 'python3 -I -c "import json,sys; j=json.loads(sys.argv[1]); s=j.get(\"schedule\") or {}; sys.exit(0 if s.get(\"expr\")==\"0 8 * * *\" and j.get(\"no_agent\") is True else 1)" "$0" && [[ "$1" == *taoq-job* ]]' \
+  check "D18 upgrade-from-openclaw: the schedule: a Hermes job \"Daily briefing\", cron 0 8 * * *, no_agent, deliver bot-chat (no Telegram here), its script in \$HERMES_HOME/scripts calling taoq-job" \
+    bash -c 'python3 -I -c "import json,sys; j=json.loads(sys.argv[1]); s=j.get(\"schedule\") or {}; sys.exit(0 if s.get(\"expr\")==\"0 8 * * *\" and j.get(\"no_agent\") is True and j.get(\"deliver\")==\"bot-chat\" else 1)" "$0" && [[ "$1" == *taoq-job* ]]' \
     "${mjob:-null}" "$(bot_sh "cat $HH/scripts/$mscript" 2>/dev/null)"
   chats=$(bot_sh 'grep -rl "HERON-55" /home/node/workspace/old-chats 2>/dev/null | head -1' 2>&1)
   # J2: exported (old-chats/ holds the old conversation and the marker counts the files),

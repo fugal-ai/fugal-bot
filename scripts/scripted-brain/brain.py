@@ -17,6 +17,11 @@ self-learning costs (DESIGN D9, T9):
           message in the snapshot carries "LEARN-THIS:", else "Nothing to save."
   title   the session title call: its system prompt starts "You name chat
           sessions." (H:agent/title_generator.py:122). Answer: {"title": ...}.
+  botchat a report delivered into the canonical Bot Chat (deliver "bot-chat"): its last
+          user message is Hermes's '[Cronjob "<name>" output — ...]' turn
+          (H:cron/scheduler_delivery.py bot_chat_message). Answer: one short line
+          ("BOT-CHAT: the <name> report is in, above.").
+          Logged as its own kind, so the asking turns' counts stay as they were.
   chat    everything else with tools offered (the agent itself).
   other   anything else (no tools, not a title): one fixed sentence.
 
@@ -50,7 +55,8 @@ Chat flows, by the person's last message:
        "Hi"           -> the greeting, copied out of BOOTSTRAP.md
        "... daily briefing ... <Area/City>" -> cronjob_manage list; write_file
             ~/.hermes/scripts/daily-briefing.sh (exec taoq-job ...);
-            cronjob_manage create (no_agent, script, schedule, timezone);
+            cronjob_manage create (no_agent, script, schedule, timezone, deliver
+            "bot-chat": the web chat);
             cronjob_manage run; memory (user: the time zone); memory (memory:
             the job); terminal rm BOOTSTRAP.md; one line
        "Send me a daily briefing" -> list; run the existing job; one line
@@ -59,7 +65,8 @@ Chat flows, by the person's last message:
        "Watch this hotkey for me: <hotkey> on subnet 70 [<Area/City>]" -> zone
             from the message, else from memory ("Time zone: ..."); list; write
             the script; create; run; one line
-       "Watch the SN70 champion" (Telegram) -> list; write; create; one line
+       "Watch the SN70 champion" (Telegram) -> list; write; create (deliver
+            "telegram"); one line
        "Open <site> ... subnet <N>" -> terminal `taoq subnet <N> --text`; output
        a job's own message "Run exactly: taoq ..." -> terminal; its output
   anything else -> one fixed sentence.
@@ -153,6 +160,10 @@ HOTKEY = re.compile(r"hotkey[^5]*?(5[1-9A-HJ-NP-Za-km-z]{46,48})")
 BRIEFING_JOB = re.compile(r'"Daily briefing"[^\n]*?`0 8 \* \* \*`[^\n]*?`(?:taoq )?(briefing <address> --text)`')
 CHAMPION_JOB = re.compile(r'"Champion watch"[^\n]*?`0 \*/6 \* \* \*`[^\n]*?`(?:taoq )?uids <netuid> \[--uid U\] --watch --text`')
 LIST_FIRST = re.compile(r"cronjob_manage[^\n]{0,120}?\blist\b")
+# AGENTS.md's delivery rule: Telegram when the user writes there, else the web chat's Bot Chat.
+DELIVER_RULE = ('`deliver: "telegram"`', '`deliver: "bot-chat"`')
+# A report delivered into Bot Chat arrives as this turn (H:cron/scheduler_delivery.py bot_chat_message).
+CRON_TURN = re.compile(r'\[Cronjob "([^"\n]{1,80})" output')
 NO_AGENT = re.compile(r"no_agent")
 TASK_WRAPPER = "/opt/fugal-bot/bin/taoq-job"
 KNOWN_FIRST = "Ask only for what"   # AGENTS.md: what memory already says is not asked again
@@ -211,13 +222,16 @@ def slug(name):
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") + ".sh"
 
 
-def script_steps(tools, system, step, name, expr, zone, taoq_args):
-    """Steps 0-2 of every watch or report: list -> write_file the script -> create (no_agent).
+def script_steps(tools, system, step, name, expr, zone, taoq_args, deliver="bot-chat"):
+    """Steps 0-2 of every watch or report: list -> write_file the script -> create (no_agent,
+    deliver as AGENTS.md says: "telegram" on Telegram, else "bot-chat").
     Returns the action for steps 0-2, None after them."""
     if not LIST_FIRST.search(system):
         return text("SCRIPTED-BRAIN: AGENTS.md does not say to list the jobs first")
     if TASK_WRAPPER not in system or not NO_AGENT.search(system):
         return text("SCRIPTED-BRAIN: AGENTS.md has no no-agent taoq-job recipe")
+    if not all(rule in system for rule in DELIVER_RULE):
+        return text("SCRIPTED-BRAIN: AGENTS.md does not say where reports are delivered")
     script = slug(name)
     if step == 0:
         return cron(tools, {"action": "list"}, "list")
@@ -228,7 +242,7 @@ def script_steps(tools, system, step, name, expr, zone, taoq_args):
         return call_tool(tools, "write_file", {"path": f"{HOME}/.hermes/scripts/{script}", "content": body}, "script")
     if step == 2:
         return cron(tools, {"action": "create", "name": name, "schedule": expr, "timezone": zone,
-                            "no_agent": True, "script": script, "wrap_response": "off"}, "create")
+                            "no_agent": True, "script": script, "wrap_response": "off", "deliver": deliver}, "create")
     return None
 
 
@@ -303,8 +317,8 @@ def first_conversation(ask, system, tools, results):
                                              f"script daily-briefing.sh, command: {report}"}]}, "memnotes")
         if step == 6:
             return call_tool(tools, "terminal", {"command": f"rm -f {HOME}/workspace/BOOTSTRAP.md && echo retired"})
-        return text(f"Scheduled: this briefing every day at 08:00 {zone}; today's arrives here as its own message. "
-                    "Ask me to change or stop it.")
+        return text(f"Scheduled: this briefing every day at 08:00 {zone}; today's arrives in \"Bot Chat\" in the "
+                    "chat list. Ask me to change or stop it.")
     if low in ("send me a daily briefing", "which automations do i have"):
         if not LIST_FIRST.search(system):
             return text("SCRIPTED-BRAIN: AGENTS.md does not say to list the jobs first")
@@ -318,7 +332,7 @@ def first_conversation(ask, system, tools, results):
             if not brief:
                 return text("SCRIPTED-BRAIN: no Daily briefing job in the list")
             return cron(tools, {"action": "run", "job_id": brief[0]}, "run")
-        return text("You already have the daily briefing; today's arrives here as its own message.")
+        return text("You already have the daily briefing; today's arrives in \"Bot Chat\".")
     if low.startswith("watch this hotkey") and HOTKEY.search(said):
         hk = HOTKEY.search(said).group(1)
         zone = ZONE.search(said.split("hotkey", 1)[1].replace(hk, ""))
@@ -334,15 +348,16 @@ def first_conversation(ask, system, tools, results):
             return act
         if step == 3:
             return cron(tools, {"action": "run", "job_id": job_id_in(rest[2])}, "run")
-        return text(f"Scheduled: the hotkey watch every 6 hours ({zone}); its first check arrives here as its "
-                    "own message. Ask me to change or stop it.")
+        return text(f"Scheduled: the hotkey watch every 6 hours ({zone}); its first check arrives in \"Bot Chat\". "
+                    "Ask me to change or stop it.")
     if "watch the sn70 champion" in said.lower():
         log(f"champion-watch step={step}")
         if not CHAMPION_JOB.search(system):
             return text("SCRIPTED-BRAIN: no champion watch recipe in AGENTS.md")
         zone = MEM_ZONE.search(system)
         zone = zone.group(1) if zone else "UTC"
-        act = script_steps(tools, system, step, "Champion watch", "0 */6 * * *", zone, "uids 70 --watch --text")
+        act = script_steps(tools, system, step, "Champion watch", "0 */6 * * *", zone, "uids 70 --watch --text",
+                           deliver="telegram")
         if act is not None:
             return act
         added = text_of(rest[2].get("content"))
@@ -419,6 +434,10 @@ def plan(req):
     log(f"step={step} tools_offered={len(tools)} ask={ask[:70]!r}")
     if ask.startswith(REVIEW_MARK):
         return review_plan(msgs, tools, results)
+    cron_turn = CRON_TURN.search(ask[:300])
+    if cron_turn:
+        # One short line, without the report's own words (the tests count rows that hold them).
+        return text(f"BOT-CHAT: the {cron_turn.group(1)} report is in, above.")
     first = first_conversation(ask, system, tools, results)
     if first is not None:
         return first
@@ -462,6 +481,8 @@ def request_kind(req):
         return "review"
     if system.lstrip().startswith(TITLE_MARK):
         return "title"
+    if req.get("tools") and users and CRON_TURN.search(users[-1][:300]):
+        return "botchat"
     return "chat" if req.get("tools") else "other"
 
 

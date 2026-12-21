@@ -26,8 +26,22 @@
 
 FC_HH=/home/node/.hermes
 
-# Agent model calls as the scripted model saw them ("[brain] chat -> ...").
+# Agent model calls as the scripted model saw them ("[brain] chat -> ..."). A report
+# delivered into Bot Chat (deliver "bot-chat", the default without Telegram) is a turn
+# of its own there, logged as "[brain] botchat -> ..." and counted apart.
 fc_calls() { brain_log | grep -a -c '\[brain\] chat -> '; }
+fc_botchat_calls() { brain_log | grep -a -c '\[brain\] botchat -> '; }
+# fc_botchat <text>: user messages in the canonical "Bot Chat" that hold <text>.
+fc_botchat() { hdb botchat "$1"; }
+# fc_wait_botchat <text> <count before>: wait until Bot Chat holds more of <text>.
+fc_wait_botchat() {
+  local _ r
+  for _ in $(seq 1 60); do
+    r=$(fc_botchat "$1"); [ "${r:-0}" -gt "$2" ] && { echo "$r"; return 0; }
+    sleep 2
+  done
+  echo "${r:-0}"; return 1
+}
 # fc_turn <calls before>: the brain's "chat ->" lines since then.
 fc_turn() { brain_log | grep -a '\[brain\] chat -> ' | tail -n "+$(( $1 + 1 ))"; }
 # fc_count <lines>: how many non-empty lines.
@@ -135,7 +149,7 @@ m = re.search(r"(Hi, I.m .*?Or just tell me what you need\.)", sys.stdin.read(),
     bash -c '[[ "$0" != *"<"* && "$0" != *BOOTSTRAP* && "$0" != *nstruction* ]]' "$reply"
 
   n0=$(fc_calls)
-  r0=$(fc_rows "Stake report for")
+  r0=$(fc_rows "Stake report for"); b0=$(fc_botchat "Stake report for"); bc0=$(fc_botchat_calls)
   reply=$(chat first-run "Yes please, the daily briefing. My time zone is America/New_York.")
   turn=$(fc_turn "$n0"); b=$(fc_boot "$turn")
   u1=$(usage)
@@ -151,11 +165,12 @@ m = re.search(r"(Hi, I.m .*?Or just tell me what you need\.)", sys.stdin.read(),
   jid=$(python3 -I -c 'import json,sys
 try: print(json.loads(sys.argv[1])["id"])
 except Exception: print("")' "$job")
-  check "Hermes's job store holds the job: cron 0 8 * * *, timezone America/New_York, no_agent, script daily-briefing.sh (no model call per run)" \
+  check "Hermes's job store holds the job: cron 0 8 * * *, timezone America/New_York, no_agent, script daily-briefing.sh (no model call to make the report), deliver bot-chat (no Telegram here)" \
     python3 -I -c 'import json,sys
 j = json.loads(sys.argv[1]); s = j.get("schedule") or {}
 ok = (j.get("enabled") is True and s.get("kind") == "cron" and s.get("expr") == "0 8 * * *"
-      and j.get("timezone") == "America/New_York" and j.get("no_agent") is True and j.get("script") == "daily-briefing.sh")
+      and j.get("timezone") == "America/New_York" and j.get("no_agent") is True and j.get("script") == "daily-briefing.sh"
+      and j.get("deliver") == "bot-chat")
 sys.exit(0 if ok else 1)' "${job:-{\}}"
   script=$(bot_sh "cat $FC_HH/scripts/daily-briefing.sh" 2>&1)
   echo "its script: $(tr '\n' ' ' <<< "$script")"
@@ -165,11 +180,16 @@ sys.exit(0 if ok else 1)' "${job:-{\}}"
   check "next run is scheduled ($next)" bash -c '[ -n "$0" ] && [ "$0" != None ]' "$next"
   fc_wait_run "$jid" "" || true
   echo "after the run: last_status=$(fc_job_field "$jid" 'j.get("last_status")') last_delivery_error=$(fc_job_field "$jid" 'j.get("last_delivery_error")')"
-  check "the first run is recorded as ok, delivered without an error" \
-    bash -c '[ "$0" = ok ] && { [ "$1" = None ] || [ -z "$1" ]; }' "$(fc_job_field "$jid" 'j.get("last_status")')" "$(fc_job_field "$jid" 'j.get("last_delivery_error")')"
-  r1=$(fc_wait_rows "Stake report for" "${r0:-0}") || true
-  check "the run delivered today's briefing back into the conversation (rows with a stake report: $r0 -> $r1)" \
-    test "${r1:-0}" -gt "${r0:-0}"
+  # Bot Chat admits the report and answers it on its own turn: Hermes books "delivery_queued" until then.
+  check "the first run is recorded as ok (or its Bot Chat delivery queued), delivered without an error" \
+    bash -c '{ [ "$0" = ok ] || [ "$0" = delivery_queued ]; } && { [ "$1" = None ] || [ -z "$1" ]; }' "$(fc_job_field "$jid" 'j.get("last_status")')" "$(fc_job_field "$jid" 'j.get("last_delivery_error")')"
+  b1=$(fc_wait_botchat "Stake report for" "${b0:-0}") || true
+  r1=$(fc_rows "Stake report for")
+  check "the run delivered today's briefing into Bot Chat, the web chat's own conversation for reports (Bot Chat messages with a stake report: $b0 -> $b1; rows: $r0 -> $r1)" \
+    test "${b1:-0}" -gt "${b0:-0}"
+  sleep 3
+  check "... where it took one short turn: $(( $(fc_botchat_calls) - bc0 )) Bot Chat model call(s)" \
+    test "$(( $(fc_botchat_calls) - bc0 ))" = 1
   briefing_unchanged
   check "taoq kept the briefing's news cursor in the workspace (tomorrow: only what is new)" \
     bot_sh "test -s /home/node/workspace/taoq/news-briefing-$FC_WALLET.json"
@@ -181,22 +201,22 @@ sys.exit(0 if ok else 1)' "${job:-{\}}"
   echo "model proxy: $(( $(jnum "$u1" total.requests) - $(jnum "$u0" total.requests) )) model calls for the first two turns (titles included)"
 
   step "the schedule runs (forced now through cronjob_manage; a scheduled run is the same)"
-  n0=$(fc_calls)
-  r0=$(fc_rows "Stake report for")
+  n0=$(fc_calls); bc0=$(fc_botchat_calls)
+  b0=$(fc_botchat "Stake report for")
   at0=$(fc_job_field "$jid" 'j.get("last_run_at")')
   reply=$(chat first-run "Run the daily briefing now: job $jid")
   echo "reply: ${reply:0:300}"
   check "cronjob_manage started the run" bash -c '[[ "$0" == *"SCRIPTED-BRAIN RUN-NOW"* && "$0" != *"\"success\": false"* ]]' "$reply"
   fc_wait_run "$jid" "$at0" || true
+  b1=$(fc_wait_botchat "Stake report for" "${b0:-0}") || true
   sleep 3
   u2=$(usage)
-  check "a scheduled briefing run makes no model call (a no-agent script delivers taoq's text): $(( $(fc_calls) - n0 )) calls, the 2 of the asking turn" \
-    test "$(( $(fc_calls) - n0 ))" = 2
-  check "the run is recorded as ok ($(fc_job_field "$jid" 'j.get("last_status")'), run at $(fc_job_field "$jid" 'j.get("last_run_at")'))" \
-    bash -c '[ "$0" = ok ] && [ "$1" != "$2" ]' "$(fc_job_field "$jid" 'j.get("last_status")')" "$(fc_job_field "$jid" 'j.get("last_run_at")')" "$at0"
-  r1=$(fc_wait_rows "Stake report for" "${r0:-0}") || true
-  check "the run's report was delivered into the conversation that made the job (rows with a stake report: $r0 -> $r1)" \
-    test "${r1:-0}" -gt "${r0:-0}"
+  check "a briefing run: no model call makes the report (a no-agent script), one short Bot Chat turn delivers it: $(( $(fc_calls) - n0 )) calls (the 2 of the asking turn), $(( $(fc_botchat_calls) - bc0 )) in Bot Chat" \
+    test "$(( $(fc_calls) - n0 ))" = 2 -a "$(( $(fc_botchat_calls) - bc0 ))" = 1
+  check "the run is recorded as ok or delivery_queued ($(fc_job_field "$jid" 'j.get("last_status")'), run at $(fc_job_field "$jid" 'j.get("last_run_at")'))" \
+    bash -c '{ [ "$0" = ok ] || [ "$0" = delivery_queued ]; } && [ "$1" != "$2" ]' "$(fc_job_field "$jid" 'j.get("last_status")')" "$(fc_job_field "$jid" 'j.get("last_run_at")')" "$at0"
+  check "the run's report was delivered into Bot Chat (messages with a stake report: $b0 -> $b1)" \
+    test "${b1:-0}" -gt "${b0:-0}"
   echo "model proxy: $(( $(jnum "$u2" total.requests) - $(jnum "$u1" total.requests) )) model calls for the run-now turn"
   known_jobs
   watch_conversation
@@ -247,7 +267,7 @@ known_jobs() {
   echo "reply: $reply"
   check "\"Which automations do I have?\" is answered from the cronjob_manage list (2 calls: $(fc_count "$turn")) and names the daily briefing" \
     bash -c '[[ "$0" == *"Daily briefing"* ]] && [ "$1" = 2 ] && [ "$2" = 1 ]' "$reply" "$(fc_count "$turn")" "$(fc_lists "$turn")"
-  r0=$(fc_rows "Stake report for")
+  r0=$(fc_botchat "Stake report for")
   n0=$(fc_calls)
   reply=$(chat first-run "Send me a daily briefing")
   turn=$(fc_turn "$n0")
@@ -255,8 +275,8 @@ known_jobs() {
   count=$(fc_job | grep -a -c '"name":"Daily briefing"')
   check "\"Send me a daily briefing\" with one already scheduled: listed, the existing job run, no second job (Daily briefing jobs: $count), no time-zone question" \
     bash -c '[ "$1" = 1 ] && [[ "$0" == *"already have"* && "$0" != *"time zone"* ]] && grep -a -q -E -- "\"action\": \"run\"" <<< "$2" && ! grep -a -q -E -- "\"action\": \"create\"" <<< "$2"' "$reply" "$count" "$turn"
-  r1=$(fc_wait_rows "Stake report for" "${r0:-0}") || true
-  check "that run delivered the briefing too (rows with a stake report: $r0 -> $r1)" test "${r1:-0}" -gt "${r0:-0}"
+  r1=$(fc_wait_botchat "Stake report for" "${r0:-0}") || true
+  check "that run delivered the briefing into Bot Chat too (messages with a stake report: $r0 -> $r1)" test "${r1:-0}" -gt "${r0:-0}"
 }
 
 # The Bittensor reference (PRIMER, GLOSSARY, SOURCES) is an on-demand skill: only
@@ -295,9 +315,10 @@ site_question() {
     bash -c '[ "$(grep -a -c . <<< "$0")" = 2 ] && grep -a -q -- "-> terminal .*taoq subnet 70 --text" <<< "$0" && ! grep -a -q -E "browser|web_extract" <<< "$0"' "$turn"
 }
 
-# A hotkey watch: a no-agent job. A quiet check delivers nothing (taoq-job turns
-# NO_REPLY into empty output, DESIGN §6.2); a change is delivered; neither costs
-# a model call.
+# A hotkey watch: a no-agent job. A quiet check delivers nothing and costs nothing
+# (taoq-job turns NO_REPLY into empty output, DESIGN §6.2; Hermes sends nothing for
+# empty output, H:cron/scheduler.py _run_no_agent_job); a change is delivered into
+# Bot Chat, one short turn there (no Telegram in this test).
 fc_watch_state() {   # the "at" of the watch's saved state, or empty
   bot_sh "python3 -I -c 'import json,sys
 try: print(json.load(open(sys.argv[1]))[\"at\"])
@@ -320,12 +341,12 @@ fc_wait_state_change() {   # <path> <old at>: wait for the job's run to save a n
 }
 
 watch_conversation() {
-  step "a hotkey watch (scripted model): a no-agent job, a quiet check sends nothing and costs no model call, a change is delivered"
-  local hk=5E2LP6EnZ54m3wS8s1yPvD5c3xo71kQroBw7aUVK32TKeZ5u reply n0 turn job wid state at0 at1 r0 r1 c0 q0 q1
+  step "a hotkey watch (scripted model): a no-agent job, a quiet check sends nothing and costs no model call, a change is delivered into Bot Chat"
+  local hk=5E2LP6EnZ54m3wS8s1yPvD5c3xo71kQroBw7aUVK32TKeZ5u reply n0 turn job wid state at0 at1 r0 r1 c0 q0 q1 bc0
   state="/home/node/workspace/taoq/watch-hotkey-$hk-sn70.json"
   # A new conversation, and no time zone in the message: memory has it.
   n0=$(fc_calls)
-  r0=$(fc_rows "Watching from now")
+  r0=$(fc_botchat "Watching from now")
   reply=$(chat fc-watch "Watch this hotkey for me: $hk on subnet 70.")
   turn=$(fc_turn "$n0")
   echo "reply:"; printf '%s\n' "$reply" | sed 's/^/    /' | head -8
@@ -333,19 +354,19 @@ watch_conversation() {
     bash -c '[[ "$0" == *"Scheduled: the hotkey watch every 6 hours (America/New_York)"* && "$0" != *"time zone"* && "$0" != *SCRIPTED-BRAIN* ]]' "$reply"
   check "that turn took 5 model calls (list, write the script, create, run once, reply): $(fc_count "$turn")" \
     test "$(fc_count "$turn")" = 5
-  r1=$(fc_wait_rows "Watching from now" "${r0:-0}") || true
-  check "the first check ran and was delivered, saying what it now watches (rows: $r0 -> $r1)" \
+  r1=$(fc_wait_botchat "Watching from now" "${r0:-0}") || true
+  check "the first check ran and was delivered into Bot Chat, saying what it now watches (messages: $r0 -> $r1)" \
     bash -c '[ "${1:-0}" -gt "${0:-0}" ] && grep -a -q "registered on 1 subnet" <<< "$2"' "$r0" "$r1" "$(fc_texts "Watching from now")"
   job=$(fc_job | grep -a '"name":"Hotkey watch"' | head -1)
   echo "the job: ${job:0:600}"
   wid=$(python3 -I -c 'import json,sys
 try: print(json.loads(sys.argv[1])["id"])
 except Exception: print("")' "$job")
-  check "Hermes's job store holds a no-agent job: cron 0 */6 * * * in the zone memory has, script hotkey-watch.sh" \
+  check "Hermes's job store holds a no-agent job: cron 0 */6 * * * in the zone memory has, script hotkey-watch.sh, deliver bot-chat" \
     python3 -I -c 'import json,sys
 j = json.loads(sys.argv[1]); s = j.get("schedule") or {}
 ok = (s.get("expr") == "0 */6 * * *" and j.get("timezone") == "America/New_York" and j.get("no_agent") is True
-      and j.get("script") == "hotkey-watch.sh")
+      and j.get("script") == "hotkey-watch.sh" and j.get("deliver") == "bot-chat")
 sys.exit(0 if ok else 1)' "${job:-{\}}"
   check "its script runs taoq-job hotkey ... --watch --text" \
     bash -c '[[ "$0" == *"exec /opt/fugal-bot/bin/taoq-job hotkey $1 --netuid 70 --watch --text"* ]]' "$(bot_sh "cat $FC_HH/scripts/hotkey-watch.sh")" "$hk"
@@ -353,25 +374,27 @@ sys.exit(0 if ok else 1)' "${job:-{\}}"
 
   # A quiet check: same chain, nothing new: taoq prints NO_REPLY, taoq-job prints
   # nothing, and Hermes sends nothing (H:tools/cronjob_tools.py:704-712).
-  at0=$(fc_watch_state "$state"); c0=$(fc_calls); q0=$(fc_rows "SN70 uid")
+  sleep 3   # the first check's Bot Chat turn
+  at0=$(fc_watch_state "$state"); c0=$(fc_calls); bc0=$(fc_botchat_calls); q0=$(fc_rows "SN70 uid")
   reply=$(chat fc-watch "Run the hotkey watch now: job $wid")
   echo "reply: ${reply:0:240}"
   at1=$(fc_wait_state_change "$state" "$at0") || true
   check "the job ran and taoq saved a new check ($at0 -> $at1)" test -n "$at1" -a "$at1" != "$at0"
   sleep 3
   q1=$(fc_rows "SN70 uid")
-  check "the quiet check made no model call (only the 2 calls of the asking turn: $(( $(fc_calls) - c0 )))" \
-    test "$(( $(fc_calls) - c0 ))" = 2
+  check "the quiet check made no model call and no Bot Chat turn (only the 2 calls of the asking turn: $(( $(fc_calls) - c0 )); Bot Chat: $(( $(fc_botchat_calls) - bc0 )))" \
+    test "$(( $(fc_calls) - c0 ))" = 2 -a "$(( $(fc_botchat_calls) - bc0 ))" = 0
   echo "rows naming an SN70 uid: $q0 -> $q1 (a quiet check adds none)"
   check "the last run is recorded as ok" test "$(fc_job_field "$wid" 'j.get("last_status")')" = ok
 
   # A change: the last check knew a warning that has gone.
   fc_watch_plant "$state"
-  at0=$(fc_watch_state "$state"); c0=$(fc_calls); r0=$(fc_rows "RESOLVED (was warning)")
+  at0=$(fc_watch_state "$state"); c0=$(fc_calls); bc0=$(fc_botchat_calls); r0=$(fc_botchat "RESOLVED (was warning)")
   chat fc-watch "Run the hotkey watch now: job $wid" >/dev/null
   at1=$(fc_wait_state_change "$state" "$at0") || true
   check "the second run saved its check ($at0 -> $at1)" test -n "$at1" -a "$at1" != "$at0"
-  r1=$(fc_wait_rows "RESOLVED (was warning)" "${r0:-0}") || true
-  check "the change was delivered into the conversation without a model call (rows with the notice: $r0 -> $r1; calls of the asking turn $(( $(fc_calls) - c0 )))" \
-    test "${r1:-0}" -gt "${r0:-0}" -a "$(( $(fc_calls) - c0 ))" = 2
+  r1=$(fc_wait_botchat "RESOLVED (was warning)" "${r0:-0}") || true
+  sleep 3
+  check "the change was delivered into Bot Chat: no model call made it, one short Bot Chat turn (messages with the notice: $r0 -> $r1; calls of the asking turn $(( $(fc_calls) - c0 )); Bot Chat $(( $(fc_botchat_calls) - bc0 )))" \
+    test "${r1:-0}" -gt "${r0:-0}" -a "$(( $(fc_calls) - c0 ))" = 2 -a "$(( $(fc_botchat_calls) - bc0 ))" = 1
 }
