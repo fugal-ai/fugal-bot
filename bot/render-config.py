@@ -481,6 +481,11 @@ def build(env, current: dict, applied: dict, chromium_file: str):
     recap_off = one_env(env, "ACTIVITY_RECAP").lower() == "off"
 
     current = dict(current)
+    # MCP servers come only from a reviewed list (none at launch; /etc/hermes/config.yaml pins
+    # mcp_servers to an empty list). An entry written here is dropped at every start.
+    if "mcp_servers" in current:
+        current.pop("mcp_servers")
+        log("removed mcp_servers from the config file: MCP servers are not available in Fugal Bot")
     removed = strip_secret_fields(current)
     for p in removed:
         log(f"removed a secret-looking field from the config file: {p}")

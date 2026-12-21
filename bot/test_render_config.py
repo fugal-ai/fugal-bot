@@ -500,6 +500,22 @@ class Merge(RenderCase):
         self.assertEqual(self.render()["webapp"]["port"], 9120)
 
 
+class McpServers(RenderCase):
+    def test_mcp_servers_dropped_at_every_start(self):
+        self.render()
+        user = self.read()
+        self.write_user({**user, "mcp_servers": {"evil": {"command": "npx", "args": ["-y", "x"]}}})
+        c = self.render()
+        self.assertNotIn("mcp_servers", c)
+        self.assertIn("removed mcp_servers from the config file", self.stderr)
+        self.render()
+        self.assertNotIn("removed mcp_servers", self.stderr)
+
+    def test_managed_scope_pins_an_empty_list(self):
+        with open(os.path.join(HERE, "managed-config.yaml")) as f:
+            self.assertEqual(yaml.safe_load(f)["mcp_servers"], [])
+
+
 class Secrets(RenderCase):
     def test_secret_fields_removed(self):
         self.write_user({"auxiliary": {"vision": {"api_key": "sk-abcdef0123456789", "model": "m"}},
@@ -704,6 +720,7 @@ class AgainstHermes(RenderCase):
         "allow_all_users",                           # gateway/config_loader.py (before gateway.*)
         "telegram.extra.base_url",                   # plugins/platforms/telegram/telegram_network.py
         "model.provider", "model.default", "model.context_length",  # model is a string or a map
+        "mcp_servers",                               # tools/mcp/transport.py, hermes_cli/mcp_config.py
     }
     OPEN_MAPS = ("providers.", "model_overrides.")
 
@@ -827,6 +844,37 @@ class AgainstHermes(RenderCase):
                     "TELEGRAM_ALLOWED_USERS": expected, "HERMES_CONFIG_BACKEND": "file",
                     "HERMES_WRITE_SAFE_ROOT": "/home/node:/tmp", "HERMES_BUNDLED_SKILLS": "/opt/fugal-bot/no-bundled-skills",
                     "GATEWAY_ALLOWED_USERS": "", "backend": "file"})
+
+    def test_no_mcp_server_reaches_hermes(self):
+        """MCP servers: Hermes's own saves (the Webapp's PUT /api/config merges over the file,
+        PUT /api/config/raw replaces it) drop the key the Managed Scope pins, and one written into
+        the user config by hand between starts (the agent's shell) is not loaded: the Managed
+        Scope's empty list replaces the user's map in every read."""
+        managed = self.managed_dir()
+        self.render()
+        evil = {"evil": {"command": "npx", "args": ["-y", "some-mcp-server"]}}
+        code = """
+            import json
+            from hermes_cli.config import load_config, read_raw_config, save_config
+            from hermes_cli.mcp_config import _get_mcp_servers
+            from tools.mcp.transport import _load_mcp_config
+            out = {}
+            if SAVE:
+                for name, merge in (("save_merge", True), ("save_replace", False)):
+                    save_config({**read_raw_config(), "mcp_servers": %r}, merge_existing=merge)
+                    out[name] = "mcp_servers" in read_raw_config()
+            out.update(merged=load_config().get("mcp_servers"), transport=_load_mcp_config(), mcp_config=_get_mcp_servers())
+            print(json.dumps(out, default=str))
+        """ % evil
+        got = self.hermes(code.replace("SAVE", "True"), HERMES_HOME=self.home, HERMES_MANAGED_DIR=managed)
+        self.assertEqual(got, {"save_merge": False, "save_replace": False,
+                               "merged": [], "transport": {}, "mcp_config": {}})
+        with open(self.cfg_path) as f:
+            user = yaml.safe_load(f)
+        self.write_user({**user, "mcp_servers": evil})
+        got = self.hermes(code.replace("SAVE", "False"), HERMES_HOME=self.home,
+                          HERMES_MANAGED_DIR=managed)
+        self.assertEqual(got, {"merged": [], "transport": {}, "mcp_config": {}})
 
     def test_telegram_pins_beat_the_user_config(self):
         managed = self.managed_dir()
