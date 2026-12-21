@@ -1,0 +1,35 @@
+#!/bin/sh
+# taoq-job <taoq arguments>: taoq for a Hermes no-agent cron job.
+#
+# A no-agent job runs a script from $HERMES_HOME/scripts/ on its schedule and
+# sends the script's stdout to the chat verbatim, with no model call; empty
+# stdout sends nothing, a non-zero exit sends an error alert. Each job's script
+# is one line: `exec /opt/fugal-bot/bin/taoq-job <arguments>`.
+#
+# taoq prints exactly NO_REPLY when a watch has nothing new; this turns that
+# into no output at all, so a quiet watch sends nothing. Anything else is
+# printed as taoq printed it. A failed run is tried once more (a chain read
+# can fail for a moment); the exit status is taoq's.
+#
+# env: TAOQ_BIN   the taoq to run (default: taoq on PATH, else /usr/local/bin/taoq)
+TAOQ=${TAOQ_BIN:-}
+if [ -z "$TAOQ" ]; then
+  TAOQ=$(command -v taoq 2>/dev/null) || TAOQ=/usr/local/bin/taoq
+fi
+[ "$#" -gt 0 ] || { echo "usage: taoq-job <taoq arguments>" >&2; exit 2; }
+
+tries=0
+while :; do
+  out=$("$TAOQ" "$@")
+  rc=$?
+  tries=$((tries + 1))
+  [ "$rc" -eq 0 ] || [ "$tries" -ge 2 ] || continue
+  break
+done
+
+# NO_REPLY alone (blank lines and surrounding spaces aside) means: nothing to tell.
+only=$(printf '%s\n' "$out" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -v '^$')
+if [ "$only" != "NO_REPLY" ] && [ -n "$only" ]; then
+  printf '%s\n' "$out"
+fi
+exit "$rc"
