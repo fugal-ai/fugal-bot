@@ -29,13 +29,16 @@ after the switch reaches users:
    changed. It waits for the owner's yes on the legal text.
 5. **Retire the rollback shelf.** Once the switch is called done, remove the
    last OpenClaw bundle and image from the controller's shelf.
-6. **Next upgrade: one-click connectors from a reviewed list.** At launch no
-   MCP server can be added from the Webapp (the proxy refuses those routes;
-   `SECURITY-NOTES.md`). The upgrade is a short, reviewed list, starting with
-   GitHub, Notion and Google: each entry a pinned server or a remote endpoint
-   with its OAuth scopes written down, switched on per bot by config (the
-   controller), never fetched from a marketplace. It also needs a Managed
-   Scope lock on `mcp_servers`, so only listed servers run.
+6. **Next upgrade: one-click connectors from a reviewed list.** At launch the
+   bot runs no MCP server: `/etc/hermes/config.yaml` pins `mcp_servers` to an
+   empty list (Hermes then loads none from any config file and drops the key
+   from its own saves), the renderer removes `mcp_servers` from the bot's
+   config at every start, and the proxy refuses the Webapp's MCP and raw
+   config writes (`SECURITY-NOTES.md`). The upgrade is a short, reviewed list,
+   starting with GitHub, Notion and Google: each entry a pinned server or a
+   remote endpoint with its OAuth scopes written down, put into that Managed
+   Scope list per bot by config (the controller), never fetched from a
+   marketplace.
 
 ## Must-haves
 

@@ -308,6 +308,8 @@ GET /api/cloud/machines
 GET /api/pairing
 POST /api/ops/import
 POST /api/profiles/import
+PUT /api/config/raw
+POST /api/ops/transfer/restore
 EOF
 # ... while the pages that show them still load.
 for p in /api/env /api/mcp/servers /api/tools/toolsets; do
