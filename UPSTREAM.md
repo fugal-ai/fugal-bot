@@ -25,6 +25,9 @@ local visible Chromium, a shell with approvals, schedules, a Telegram
 allowlist, and its own memory and skills that it improves from use.
 
 `v1.0.4` is a stable tag on the commit we read in full.
+Code comments cite Hermes's source as `H:path:line`, at that commit
+(github.com/NousResearch/hermes-agent at `3158e0779a`, or `/opt/hermes` in
+the image).
 
 **Security advisories, read on the build date.** Before a release image is
 published, read the GitHub security advisories of `NousResearch/hermes-agent`

@@ -18,8 +18,8 @@
 # may frame it, what a sibling host can do with the cookie, sign-out.
 # SMOKE_SSO=0 skips that part.
 #
-# Check names: every check that belongs to a release test of DESIGN D18 starts
-# with "D18 <item>:" (health, chat-api, webapp-*, desktop, restart, backup,
+# Check names: every check that belongs to one of the release tests (the tests
+# that must pass before a release, labelled D18) starts with "D18 <item>:" (health, chat-api, webapp-*, desktop, restart, backup,
 # lockdown, self-learning, memory, allowance). scripts/hosted-test.sh covers the
 # upgrade from OpenClaw (format-1 backup) and Telegram.
 #
@@ -67,7 +67,7 @@ JAR=$(mktemp); KEYFILE=$(mktemp); MEMS=$(mktemp); chmod 600 "$KEYFILE"
 trap 'mem_sample_stop; rm -f "$JAR" "$KEYFILE" "$MEMS"' EXIT
 KEEP=0; FRESH=0
 for a in "$@"; do case "$a" in --keep) KEEP=1 ;; --fresh) FRESH=1 ;; esac; done
-HH=/home/node/.hermes   # HERMES_HOME in the bot (DESIGN §2)
+HH=/home/node/.hermes   # HERMES_HOME in the bot
 
 [ -f .env ] || { echo "no .env (cp .env.example .env)"; exit 2; }
 PW=$(grep -E '^ACCESS_PASSWORD=' .env | head -1 | cut -d= -f2-)
@@ -105,7 +105,7 @@ if [ "$BRAIN" = scripted ]; then
   [ "$SMOKE_TAOQ" = fixture ] && export BRAIN_TAOQ_ENV="$BRAIN_TAOQ_ENV TAOQ_FIXTURE=/tmp/taoq-fixture.json.gz TAOQ_ENDPOINTS=ws://127.0.0.1:9"
   export MODEL_INPUT=text MODEL_EXTRA_BODY='{"chat_template_kwargs":{"enable_thinking":false}}'
   # BACKGROUND_MODEL_USE=off is what every hosted bot gets (the controller writes it):
-  # the background review must still run (DESIGN D9).
+  # the background review must still run (self-learning is on in every bot).
   export BACKGROUND_MODEL_USE=off TOOLS_DENY=
 fi
 # --------------------------------------------------------------------------------
@@ -218,7 +218,7 @@ wait_mem
 "${DC[@]}" build -q || { echo build failed; exit 1; }
 "${DC[@]}" up -d || exit 1
 check "D18 health: bot and proxy healthy" wait_healthy
-# The agent API and the Webapp on the address compose gives them (API_BIND / WEBAPP_BIND, DESIGN §3).
+# The agent API and the Webapp on the address compose gives them (API_BIND / WEBAPP_BIND).
 health=$(bot_sh 'curl -fsS -m 5 "http://${API_BIND:-127.0.0.1}:8642/health"; echo; curl -s -o /dev/null -w "%{http_code}" -m 5 "http://${WEBAPP_BIND:-127.0.0.1}:9120/api/status"' 2>&1)
 echo "inside the bot: $health"
 # /api/status is a public path of the Webapp (H:hermes_cli/dashboard_auth/public_paths.py:15): 200, no token.
@@ -231,7 +231,7 @@ check "the agent runs as uid/gid 1000 ($whoami)" test "$whoami" = "1000 1000 "
 
 # ---- first-run files as the entrypoint left them, before any conversation ------
 # Hermes reads SOUL.md from HERMES_HOME, memories from HERMES_HOME/memories and
-# AGENTS.md from the session cwd (DESIGN §6.1).
+# AGENTS.md from the session cwd.
 SEED_PATHS="$HH/SOUL.md $HH/memories/USER.md /home/node/workspace/AGENTS.md /home/node/workspace/BOOTSTRAP.md"
 seedfiles() { bot_sh "sha256sum $SEED_PATHS 2>&1"; }
 seedlog() { "${DC[@]}" logs bot 2>&1 | grep -a 'workspace seed:' | tail -1 | sed 's/.*workspace seed: //'; }
@@ -270,7 +270,7 @@ check "wrong password rejected (got $code)" test "$code" = 401
 code=$(login)
 check "right password accepted (got $code)" test "$code" = 303
 
-step "the Webapp through the proxy (Hermes's own sign-in is the proxy's job: DESIGN §5.4)"
+step "the Webapp through the proxy (the proxy signs in to Hermes for the owner)"
 page=$(curl -s -D "$JAR.h" -o - -w '\n%{http_code} %{redirect_url}' -b "$JAR" "$BASE/")
 last=$(tail -1 <<< "$page")
 check "D18 webapp-no-login: GET / serves the Webapp, no redirect to /login (got $last) $(grep -o '<title>[^<]*</title>' <<< "$page" | head -1)" \
@@ -436,14 +436,14 @@ if [ "$SEED_TEST" = 1 ]; then
   all=$(grep -a -c . <<< "$agent_lines")
   check "every agent request so far carried the MODEL_EXTRA_BODY field ($with of $all)" test "$with" -gt 0 -a "$with" = "$all"
   maxt=$(grep -a -c 'max_tokens=4096 ' <<< "$agent_lines")
-  check "every agent request so far carried max_tokens=4096 from MODEL_MAX_TOKENS ($maxt of $all; DESIGN §10 item 1)" test "$maxt" = "$all"
+  check "every agent request so far carried max_tokens=4096 from MODEL_MAX_TOKENS ($maxt of $all)" test "$maxt" = "$all"
   echo "other request kinds so far: $(grep -a -o '\[brain\] kind=[a-z]*' <<< "$blog" | sort | uniq -c | tr '\n' ' ')"
   jobs0=$(hdb jobs | grep -a -c .)
   check "no scheduled job on a new bot before anyone asked for one ($jobs0)" test "$jobs0" = 0
 fi
 # --------------------------------------------------------------------------------
 
-# ==== lockdown (D8, D9; DESIGN §4.4) =================================================
+# ==== lockdown ========================================================================
 step "D18 lockdown: Managed Scope, hub installs refused, agent-made skills, the bundled skill read-only, no key in .env, idle egress"
 ms=$(bot_sh 'stat -c "%U:%G %a" /etc/hermes /etc/hermes/config.yaml | tr "\n" " "; test -w /etc/hermes/config.yaml && echo writable || echo read-only')
 check "D18 lockdown: /etc/hermes and its config.yaml are root's, 0755/0644, read-only to the agent ($ms)" \
@@ -529,11 +529,11 @@ echo "idle egress: watching the bot's sockets for ${IDLE}s with nobody using it.
 if [ "$ONE_NETNS" = 1 ]; then allowed=(127.0.0.1); else allowed=(modelproxy); fi
 egress=$("${DC[@]}" exec -T bot python3 -I - "$IDLE" "${allowed[@]}" < scripts/idle-egress.py 2>&1); rc=$?
 echo "$egress" | cut -c1-600
-check "D18 lockdown: idle egress only the model proxy (T4a: no update check, catalogue, telemetry or guest sign-up)" \
+check "D18 lockdown: idle egress only the model proxy (no update check, catalogue, telemetry or guest sign-up)" \
   bash -c '[ "$0" = 0 ] && [[ "$1" == *"\"unexpected\": []"* ]]' "$rc" "$egress"
 # ==== end of lockdown =================================================================
 
-# ==== self-learning (D9, T9): one background review and what it costs ================
+# ==== self-learning: one background review and what it costs ================
 if [ "$BRAIN" = scripted ]; then
   step "D18 self-learning: a background review after 10 turns saves a skill (BACKGROUND_MODEL_USE=off does not stop it); its tokens"
   r0=$(brain_kind review); c0=$(brain_kind chat)
@@ -547,7 +547,7 @@ if [ "$BRAIN" = scripted ]; then
   check "D18 self-learning: the review's skill_manage write landed in \$HERMES_HOME/skills (${rs:-not found})" test -n "$rs"
   read -r rn rt rm <<< "$(brain_tokens review)"
   read -r cn ct cm <<< "$(brain_tokens chat)"
-  echo "T9 numbers (scripted brain; prompt tokens = request bytes / 4): review requests $rn, total $rt, largest $rm, mean $(( rn ? rt / rn : 0 ));" \
+  echo "self-learning numbers (scripted brain; prompt tokens = request bytes / 4): review requests $rn, total $rt, largest $rm, mean $(( rn ? rt / rn : 0 ));" \
     "chat requests $cn, mean $(( cn ? ct / cn : 0 )), largest $cm"
   check "a review request stays under auxiliary.background_review.max_input_tokens plus one request (largest $rm < 80000)" test "${rm:-0}" -lt 80000
 fi
@@ -742,7 +742,7 @@ Promise.all(["/usage", "/healthz", "/v1/files"].map((p) => fetch(base + p).then(
   .then((all) => console.log(all.join("\n")), (e) => { console.log("fetch failed: " + e.message); process.exit(1); });' | sees_key)" = no
 fi
 : > "$KEYFILE"
-# The sign-in token (DESIGN §2): outside the home directory, so never in a backup.
+# The sign-in token: outside the home directory, so never in a backup.
 tok=$(bot_sh 'test -s /run/hermes-auth/hermes.token && echo present; grep -rlF -f /run/hermes-auth/hermes.token /home/node 2>/dev/null | head -3' 2>&1)
 check "the sign-in token is mounted for the bot and is in no file under /home/node ($tok)" test "$tok" = present
 

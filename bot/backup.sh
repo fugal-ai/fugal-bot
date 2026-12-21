@@ -175,8 +175,8 @@ for d in "$DATA"/.openclaw-archive-*; do
 done
 
 # The Hermes release: install-stamp.json's baseVersion ("1.0.4" in the pinned
-# image; its /etc/hermes/image-provenance.json says "0.0.0", checked in the
-# Step 4 room). Missing: null.
+# image; its /etc/hermes/image-provenance.json says "0.0.0", checked in a
+# test room). Missing: null.
 hermes_version() {
   "$PY" -I -c 'import json; print(json.load(open("/opt/hermes/install-stamp.json"))["baseVersion"])' 2>/dev/null || true
 }
@@ -227,7 +227,7 @@ ROOT_FILES = {"bws_cache.json", "bws_cache.enc.json", "op_cache.json", "photon-s
 KEPT_CACHE = {"images", "audio", "videos", "documents", "screenshots", "citations", "generated"}
 # The bot's own Chromium profile: the user's logins (Cookies, Login Data) must
 # survive a backup and a room recreate, as they did on OpenClaw. browser-profile
-# is what L1 sets as browser.user_data_dir (every browser_exec session and the
+# is what render-config.py sets as browser.user_data_dir (every browser_exec session and the
 # Bot Desktop share it, H:browser/session_cloud.py:108-119); bot-desktop/...
 # is the desktop's default when that is unset (H:browser/desktop_profile.py:25-31).
 # Copied as plain files, never through SQLite's backup API: Chromium keeps its
@@ -349,7 +349,7 @@ set +e
 # Exclusion matches the names as read, before --transform: the live databases
 # are left out, their copies (under $STAGED) go in under the same names.
 # Sockets (Hermes's gateway.sock and loop-tick sockets) are runtime-only: tar skips them anyway,
-# and with no-file-ignored it does so without a warning on every hot backup (Step 4 room).
+# and with no-file-ignored it does so without a warning on every hot backup (seen in a test room).
 tar -cf - --anchored --wildcards --wildcards-match-slash --warning=no-file-ignored --exclude-from="$WORK/excludes" \
     "${TAR_LIVE[@]}" "${TRANSFORM[@]}" "${MEMBERS[@]}" 2> "$WORK/tar.err" \
   | gzip -6 \

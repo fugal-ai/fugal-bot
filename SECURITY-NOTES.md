@@ -9,17 +9,19 @@ The agent is Hermes Agent v1.0.4 (`UPSTREAM.md`). Earlier releases ran
 OpenClaw; where this file describes a change from that, the earlier
 behaviour is addressed in this release.
 
-**Test status for this release: pending Step 4.** Where this file says a test
-checks something, the test is written but has not yet run against the Hermes
-release; until it has, read those lines as the design, not as a result.
+**Test status for this release:** the tests this file mentions ran in
+Cathedral rooms on 2026-12-21 and passed (`docs/CATHEDRAL.md`). One check is
+open: a message sent from the framed web chat after a reload with stale cookies
+never reached the agent, in one of two hosted runs.
 
 ## 1. Two layers: what Hermes is told, and what holds if it misbehaves
 
 - **Layer A: Hermes does nothing unasked.** No installs, no self-update, no
   calls home. Its only unprompted outbound traffic is the model endpoint
-  (and Telegram when it is set). This is configuration. The test suite is
-  meant to check it with a capture of the bot's own sockets while it is idle
-  (`scripts/idle-egress.py`; result pending Step 4). The desktop browser
+  (and Telegram when it is set). This is configuration. The test suite checks
+  it with a capture of the bot's own sockets while it is idle
+  (`scripts/idle-egress.py`; passed in a Cathedral room, with the browser
+  closed and open). The desktop browser
   (Chrome for Testing) gets a root-owned managed policy
   (`bot/chromium-policy.json`: DNS over HTTPS off, DuckDuckGo as default
   search) and `NetworkTimeServiceQuerying` among its disabled features: the

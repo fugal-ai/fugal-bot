@@ -9,7 +9,7 @@ network the bot itself is not attached to.
 
 Request kinds. Each request is logged with its kind and its prompt tokens
 ("[brain] kind=review prompt_tokens=..."), so the tests can measure what
-self-learning costs (DESIGN D9, T9):
+self-learning costs:
   review  the background memory/skill review Hermes forks after a turn: its
           last user message starts "Review the conversation above"
           (H:agent/background_review.py:468,533,606; sent as the user message
@@ -74,7 +74,7 @@ Chat flows, by the person's last message:
 Each request's log line names the request-body fields that are not standard
 chat-completions fields ("extra_fields=...": how the tests see MODEL_EXTRA_BODY
 arrive) and the max_tokens it carried ("max_tokens=...": MODEL_MAX_TOKENS, sent
-as providers.bot.extra_body.max_tokens, DESIGN §10 item 1).
+as providers.bot.extra_body.max_tokens).
 With BRAIN_DUMP=1 it logs each whole request body (debugging only).
 
 Like a real endpoint it reports token usage (prompt tokens = request bytes / 4):
@@ -154,8 +154,8 @@ ZONE = re.compile(r"\b([A-Z][a-z]+/[A-Z][A-Za-z_]+)\b")
 JOB_ID = re.compile(r"\b[0-9a-f]{12}\b")
 STAMP = re.compile(r"^\s*\[[^\]\n]{0,80}\]\s*")
 HOTKEY = re.compile(r"hotkey[^5]*?(5[1-9A-HJ-NP-Za-km-z]{46,48})")
-# The recipes in AGENTS.md (bot/seed/AGENTS.md, lane L3): job names, schedules and taoq
-# commands as before (DESIGN §6.1); each job is a no-agent script that calls taoq-job, so
+# The recipes in AGENTS.md (bot/seed/AGENTS.md): job names, schedules and taoq
+# commands as before; each job is a no-agent script that calls taoq-job, so
 # AGENTS.md gives taoq's arguments (`briefing <address> --text`); a leading "taoq " is accepted.
 BRIEFING_JOB = re.compile(r'"Daily briefing"[^\n]*?`0 8 \* \* \*`[^\n]*?`(?:taoq )?(briefing <address> --text)`')
 CHAMPION_JOB = re.compile(r'"Champion watch"[^\n]*?`0 \*/6 \* \* \*`[^\n]*?`(?:taoq )?uids <netuid> \[--uid U\] --watch --text`')
@@ -532,7 +532,7 @@ class H(BaseHTTPRequestHandler):
         everything = raw.decode("utf-8", "replace")
         prompt_tokens = max(1, len(raw) // 4)
         maxt = req.get("max_tokens", req.get("max_completion_tokens", "none"))
-        # One line per request: the tests count kinds and sum prompt tokens per kind (T9).
+        # One line per request: the tests count kinds and sum prompt tokens per kind.
         log(f"kind={kind} prompt_tokens={prompt_tokens} max_tokens={maxt} extra_fields="
             + (json.dumps(extra, separators=(",", ":"))[:400] if extra else "none"))
         tail = (req.get("messages") or [{}])[-1]

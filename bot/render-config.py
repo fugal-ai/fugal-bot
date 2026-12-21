@@ -22,7 +22,7 @@ write roots or switch its config backend; the Webapp's own Telegram setup also w
 there), and auth.json holding a credential value (Hermes's own secret field names). They go to
 ~/.fugal-quarantine/ (0700, files 0600, outside anything Hermes reads) with a plain warning.
 
-Environment (as written by the controller or compose; see DESIGN.md section 4.6 for the full map):
+Environment (as written by the controller or compose):
   MODEL_BASE_URL, MODEL_NAME (required)  the model, reached through the model proxy
   MODEL_CONTEXT_WINDOW, MODEL_MAX_TOKENS, MODEL_REASONING, MODEL_SUPPORTS_TOOLS, MODEL_INPUT,
   MODEL_EXTRA_BODY
@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 
 try:
     import yaml  # PyYAML, where installed (CI, a developer's machine)
-except ImportError:  # the image: Hermes's venv carries ruamel.yaml only (no PyYAML; Step 4 room)
+except ImportError:  # the image: Hermes's venv carries ruamel.yaml only (no PyYAML)
     class _RuamelSafeYaml:
         """The three PyYAML names this file uses, on ruamel.yaml's safe loader and dumper."""
         from ruamel.yaml.error import YAMLError  # noqa: N815
@@ -112,7 +112,7 @@ KNOWN_TOOLSETS = frozenset({
 })
 # Extra Chromium flags on top of Hermes's own (browser/launcher.py _BASE_FLAGS already has
 # --disable-background-networking, --disable-component-update, --disable-sync, --no-first-run).
-# The spike saw Chrome for Testing still reach Google while open (DNS over HTTPS to 8.8.8.8, other
+# A test room saw Chrome for Testing still reach Google while open (DNS over HTTPS to 8.8.8.8, other
 # Google hosts) and show two banners; Hermes folds every --disable-features into one switch.
 # The final run measured that the DnsOverHttps feature switch does not stop DNS over HTTPS: that,
 # and Google as default search (www.google.com kept open), are set by Chrome's managed policy
@@ -459,7 +459,7 @@ def quarantine_credentials(home: str, qdir: str) -> list[str]:
     return moved
 
 
-# DESIGN D9: our read-only skills, no project or inline-shell skills, agent-made skills guarded and
+# Skills: our read-only skills, no project or inline-shell skills, agent-made skills guarded and
 # ledgered, self-learning on. Kept equal to managed-config.yaml's skills: block (a test checks).
 SKILLS_FORCED = {
     "external_dirs": ["/opt/fugal-bot/skills"],
@@ -542,9 +542,9 @@ def build(env, current: dict, applied: dict, chromium_file: str):
         "agent": {"disabled_toolsets": disabled_toolsets(current, applied, deny)},
         "auxiliary": {"title_generation": {"model_upgrade_enabled": not recap_off}},
         # Hermes reads every skills.* setting from this file only, never from Managed Scope
-        # (H:agent/skill_utils.py:206-212, load_user_config_raw_last_good; Step 4 room: with them
+        # (H:agent/skill_utils.py:206-212, load_user_config_raw_last_good; seen in a test room: with them
         # only in /etc/hermes/config.yaml the bittensor skill was not offered and inline_shell /
-        # project_discovery were Hermes's defaults). Same values as managed-config.yaml (DESIGN D9).
+        # project_discovery were Hermes's defaults). Same values as managed-config.yaml.
         "skills": dict(SKILLS_FORCED),
         # Same bug class, same values as managed-config.yaml: every shared-metrics reader in Hermes
         # reads this file raw (H:hermes_cli/observability/shared_metrics_consent.py:79,

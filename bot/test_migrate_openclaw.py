@@ -7,7 +7,7 @@ Each case builds a fixture home directory the way an OpenClaw bot leaves it
 database, our own fugal-seed.json), runs the real script as a child process
 with a stand-in for Hermes's job store (FUGAL_HERMES_SRC points at a tiny
 `cron/jobs.py` that records create_job calls), and checks what it left.
-The OpenClaw shapes used here are the ones marked VERIFY-SPIKE in the script.
+The OpenClaw shapes used here are the ones the script's readers expect.
 """
 import hashlib
 import json

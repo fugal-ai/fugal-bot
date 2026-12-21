@@ -14,7 +14,7 @@ moved aside to ~/.openclaw-archive-YYYYMMDD (backup.sh keeps it for 30 days),
 workspace files that were edited are moved to ~/workspace/old-notes/, and only
 files that are byte-for-byte a template we shipped are removed.
 
-What moves where (DESIGN.md section 6.4):
+What moves where:
   IDENTITY.md + SOUL.md (workspace)   -> $HERMES_HOME/SOUL.md, if either was
                                          edited; an unedited pair is left for
                                          seed-workspace.mjs to write anew
@@ -45,10 +45,10 @@ Environment: HOME, HERMES_HOME (default $HOME/.hermes), FUGAL_WORKSPACE
 OWNER_WALLET_SS58 (to recognise unedited templates), FUGAL_HERMES_SRC (Hermes's
 source, default /opt/hermes), FUGAL_MIGRATE_DATE (YYYYMMDD; tests only).
 
-Standard library only. Every reading of OpenClaw's own files is in a function
-marked VERIFY-SPIKE: it was not checked against a real OpenClaw data
-directory on the machine that wrote this, so each one skips with a log line
-when the file or shape is not what it expects, and never fails the start.
+Standard library only. Every reading of OpenClaw's own files is in its own
+function, which skips with a log line when the file or shape is not what it
+expects, and never fails the start. The job store, old-chat and browser-profile
+readers were checked against real OpenClaw 2026.11.7 data in a test room.
 """
 
 import datetime
@@ -331,7 +331,7 @@ def sqlite_copy(path):
 def read_openclaw_jobs():
     """OpenClaw's scheduled jobs: [{"name", "enabled", "job": job_json}] or None.
 
-    # Verified in the Step 4 room on a real format-1 backup of OpenClaw 2026.11.7 (hosted-test
+    # Verified in a test room on a real format-1 backup of OpenClaw 2026.11.7 (hosted-test
     # upgrade: "source": "OpenClaw's cron store"). Table cron_jobs (job_id, name, enabled, payload_kind,
     # job_json, state_json) in ~/.openclaw/state/openclaw.sqlite, job_json
     # holding {schedule: {kind: "cron", expr, tz}, payload: {kind: "script",
@@ -368,7 +368,7 @@ def read_openclaw_jobs():
 def openclaw_session_messages():
     """Old chats: {session: [(role, text), ...]} or None with the reason.
 
-    # Verified in the Step 4 room (real OpenClaw 2026.11.7 data: both chats exported). The agent's sessions are in
+    # Verified in a test room (real OpenClaw 2026.11.7 data: both chats exported). The agent's sessions are in
     # ~/.openclaw/agents/main/agent/openclaw-agent.sqlite (scripts/
     # first-conversation.sh reads it), but its tables are not known here. This
     # looks for one table with a role, a text and a session column; anything
@@ -560,7 +560,7 @@ def jobs_from_memory(text, tz_hint):
 def hermes_job_store():
     """Hermes's own job store: (create_job, list_jobs), or None.
 
-    # Verified in the Step 4 room (the migrated "Daily briefing" job was made and listed).
+    # Verified in a test room (the migrated "Daily briefing" job was made and listed).
     # cron.jobs.create_job / list_jobs from Hermes's source
     # tree (H:cron/jobs.py:1781-1960), importable on the Hermes venv with
     # /opt/hermes on sys.path (the image installs with --no-install-project,
@@ -685,7 +685,7 @@ def carry_seed_state():
 
 # The desktop browser's logins: OpenClaw kept one Chromium profile at
 # ~/.openclaw/browser/<name>/user-data (default name "openclaw", read from the 2026.11.6 release
-# image in the Step 4 room); Hermes's is the fixed browser.user_data_dir ~/.hermes/browser-profile
+# image in a test room); Hermes's is the fixed browser.user_data_dir ~/.hermes/browser-profile
 # (render-config.py). Copied without caches and runtime lock files; the source is never touched
 # (it goes to the archive with the rest of ~/.openclaw). Hermes's Chromium (158) is newer than
 # OpenClaw's (156): Chromium upgrades an older profile in place. On Linux without a keyring both

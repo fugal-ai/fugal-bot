@@ -8,7 +8,7 @@
 # out of BOOTSTRAP.md; Hermes puts only AGENTS.md from the cwd into the prompt,
 # so the model reads BOOTSTRAP.md with read_file first when it is not there),
 # the briefing offer accepted, a schedule made with Hermes's cronjob_manage
-# after listing the jobs there are: a no-agent job (DESIGN D12, §6.1) whose
+# after listing the jobs there are: a no-agent job whose
 # script is one line calling /opt/fugal-bot/bin/taoq-job, so a run costs no model
 # call; run once at once (the delivered text is checked against a replay of
 # taoq), the notes with the memory tool, `rm` of BOOTSTRAP.md; then a forced
@@ -316,7 +316,7 @@ site_question() {
 }
 
 # A hotkey watch: a no-agent job. A quiet check delivers nothing and costs nothing
-# (taoq-job turns NO_REPLY into empty output, DESIGN §6.2; Hermes sends nothing for
+# (taoq-job turns NO_REPLY into empty output; Hermes sends nothing for
 # empty output, H:cron/scheduler.py _run_no_agent_job); a change is delivered into
 # Bot Chat, one short turn there (no Telegram in this test).
 fc_watch_state() {   # the "at" of the watch's saved state, or empty

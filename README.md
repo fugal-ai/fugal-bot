@@ -122,7 +122,7 @@ model proxy counts a rough estimate and marks it (`estimated_requests`).
 The refusal is an HTTP 400 on purpose: with the earlier agent the usual
 `insufficient_quota` forms (429, 402) switched the model provider off for ten
 minutes, also after the cap was raised. The smoke test checks that Hermes
-answers the very next message once the cap is lifted (result pending Step 4). The measurements, the other forms
+answers the very next message once the cap is lifted (passed in a Cathedral room). The measurements, the other forms
 (`MODELPROXY_EXHAUSTED_REPLY`) and the proxy's second role, a central gateway
 for many bots with per-bot tokens and allowances, are in `docs/MODELPROXY.md`.
 
@@ -456,9 +456,12 @@ with its input, output and exit status.
 
 ## Smoke test
 
-**Status for the Hermes release: the scripts below are written; their results
-are pending Step 4 (not yet run against this release).** What follows says
-what each script checks, not that it has passed.
+**Status for the Hermes release:** both scripts ran in Cathedral rooms on
+2026-12-21 (`docs/CATHEDRAL.md`). `smoke.sh` passed every check in its final run; `hosted-test.sh`
+has one open failure (a message sent from the framed web chat after a reload
+with stale cookies never reached the agent, in one of two runs). Check names
+that start with `D18 <item>:` (and `D8` for the refused installs) belong to the
+release tests, the checks that must pass before a release.
 
 `scripts/smoke.sh [--fresh] [--keep]` builds and runs a separate copy (project
 `fugal-bot-smoke`, port 18080, its own volume) and checks, through the proxy:

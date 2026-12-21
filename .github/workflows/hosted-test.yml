@@ -8,7 +8,7 @@
 # from the bundle, so what is tested is what a room gets. Scripted model only
 # and recorded chain reads (HOSTED_TEST_TAOQ=fixture): no secrets, no paid call.
 #
-# The upgrade from OpenClaw (D18) needs the previous release: give the id of the
+# The upgrade-from-OpenClaw test needs the previous release: give the id of the
 # images run that built it (prev_images_run). Its room bundle supplies the old
 # compose files and, through its images.env, BOT_IMAGE_PREV and PROXY_IMAGE_PREV;
 # prev_ref names the commit whose test overlays and scripted model go with it.

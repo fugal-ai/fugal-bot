@@ -13,7 +13,7 @@
 services:
   netns:
     # Only holds the shared network namespace (sleep). The pinned Python image, not the official Caddy
-    # one, whose file capability gVisor cannot unpack (Cathedral rooms; Step 4).
+    # one, whose file capability gVisor cannot unpack (Cathedral rooms).
     image: python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
     entrypoint: ["sleep", "infinity"]
     networks: [loopnet]
@@ -32,8 +32,8 @@ services:
     depends_on: [netns]
     # The room's limit (the controller's FB_BOT_MEM_LIMIT default, BOT_MEM_LIMIT
     # in the .env this test writes). Earlier releases (OpenClaw) peaked at
-    # 2.52 GB of 2560m with the bot's browser; the Hermes figure comes from the
-    # Step 4 rehearsal. hosted-test.sh reports the peak and fails on any OOM
+    # 2.52 GB of 2560m with the bot's browser; Hermes peaked at 683 MB in this
+    # test in a Cathedral room. hosted-test.sh reports the peak and fails on any OOM
     # kill or agent restart (D18 memory).
     mem_limit: 4g
     environment:

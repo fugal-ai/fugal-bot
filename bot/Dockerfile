@@ -34,7 +34,7 @@ WORKDIR /
 # The audited upstream code, and nothing else: the build stops if the image's
 # own provenance records say otherwise. The release version is install-stamp's
 # baseVersion: /etc/hermes/image-provenance.json says "0.0.0" in the published
-# v1.0.4 image (Step 4 room; its revision is the audited commit).
+# v1.0.4 image (checked in a test room; its revision is the audited commit).
 RUN python3 -I -c 'import json, sys; \
 s = json.load(open("/opt/hermes/install-stamp.json")); \
 p = json.load(open("/etc/hermes/image-provenance.json")); \
@@ -48,7 +48,7 @@ sys.exit(0 if ok else "unexpected Hermes build: see the line above")'
 # /usr/bin/tini that starts s6; it is removed first, so the package's tini is
 # the one PID 1 runs. No apt chromium: Hermes ships a sha256-pinned Chromium
 # (/etc/hermes/chromium-executable-path). fonts-noto-cjk: Chinese, Japanese
-# and Korean pages render as boxes without it (spike). NOTE: apt is not yet
+# and Korean pages render as boxes without it. NOTE: apt is not yet
 # pinned to a snapshot date; a sealed release must pin it via snapshot.debian.org.
 RUN rm -f /usr/bin/tini \
  && apt-get update \

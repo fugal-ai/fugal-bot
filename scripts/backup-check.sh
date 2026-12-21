@@ -61,7 +61,7 @@ check "Hermes's config and the workspace files are back" \
 check "no -wal or -shm file was carried over (each database was copied whole)" \
   test -z "$(find "$DATA/.hermes" -name '*.db-wal' -size +0 -o -name '*.db-shm' 2>/dev/null | head -1)"
 # Hermes's SQLite databases (state.db, shared-state.db, response_store.db, ...):
-# the hot backup copies them with sqlite3's backup API (DESIGN §6.3).
+# the hot backup copies them with sqlite3's backup API.
 integrity=$(python3 -I - "$DATA/.hermes" <<'PY' 2>/dev/null
 import pathlib, sqlite3, sys
 found = [p for p in pathlib.Path(sys.argv[1]).rglob("*.db") if "cache" not in p.parts]

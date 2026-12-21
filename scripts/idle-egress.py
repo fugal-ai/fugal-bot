@@ -1,5 +1,5 @@
 """TEST ONLY: what an idle bot connects to, for scripts/smoke.sh (D18 "idle egress
-only the model host", T4a). Read-only; Python stdlib.
+only the model host"). Read-only; Python stdlib.
 
 Run in the bot container while nobody uses the bot, the script on stdin:
   docker compose exec -T bot python3 -I - <seconds> <allowed host or IP>... < scripts/idle-egress.py
@@ -18,7 +18,7 @@ Prints one JSON line {"seconds", "samples", "allowed", "listening", "seen",
 "unexpected", "measured"} and exits 1 if anything unexpected was seen, or if it
 could not measure: the bot's own listeners on 8642 and 9120 must be found among
 its sockets (an empty or unreadable table never passes). A sample misses connections that
-open and close within 0.2 s (the spike's 5 s poll missed a short search request); the
+open and close within 0.2 s (an earlier 5 s poll missed a short search request); the
 window is long enough that a periodic call home (update check, catalogue fetch,
 telemetry) would show.
 """
