@@ -94,6 +94,7 @@ class RenderCase(unittest.TestCase):
         self.chromium = os.path.join(self.tmp.name, "chromium-executable-path")
         with open(self.chromium, "w") as f:
             f.write("/opt/hermes/tools/chromium-1254/chrome-linux64/chrome")
+        self.qdir = os.path.join(self.tmp.name, "home", ".fugal-quarantine")
         self.token = os.path.join(self.tmp.name, "hermes.token")
         with open(self.token, "w") as f:
             f.write(TOKEN + "\n")
@@ -104,7 +105,8 @@ class RenderCase(unittest.TestCase):
 
     def env(self, **over):
         e = {**CONTROLLER_ENV, **COMPOSE_ENV, "HERMES_HOME": self.home,
-             "FUGAL_CHROMIUM_PATH_FILE": self.chromium, "FUGAL_TOKEN_FILE": self.token}
+             "FUGAL_CHROMIUM_PATH_FILE": self.chromium, "FUGAL_TOKEN_FILE": self.token,
+             "FUGAL_QUARANTINE_DIR": self.qdir}
         e.update(over)
         return e
 
@@ -168,7 +170,8 @@ class HostedBot(RenderCase):
             "headed": True,
             "executable_path": "/opt/hermes/tools/chromium-1254/chrome-linux64/chrome",
             "user_data_dir": os.path.join(self.home, "browser-profile"),
-            "use_real_profile": False, "command_timeout": 60, "inactivity_timeout": 120})
+            "use_real_profile": False, "chromium_args": rc.CHROMIUM_ARGS,
+            "command_timeout": 60, "inactivity_timeout": 120})
         self.assertEqual(c["approvals"], {"mode": "off", "cron_mode": "approve",
                                           "unattended_mode": "approve", "single_query_mode": "approve"})
         self.assertEqual(c["security"], {"protected_instruction_files": False})
@@ -231,6 +234,16 @@ class ModelKeys(RenderCase):
         self.assertRefused("MODEL_BASE_URL", MODEL_BASE_URL="modelproxy:9001")
         self.assertRefused("MODEL_BASE_URL", MODEL_BASE_URL="ftp://x/v1")
         self.assertRefused("MODEL_BASE_URL is required", MODEL_BASE_URL="")
+        self.assertRefused("MODEL_BASE_URL is not a valid address", MODEL_BASE_URL="http://x:99999999/v1")
+
+    def test_base_url_userinfo_refused_and_never_logged(self):
+        self.assertRefused("user name or password", MODEL_BASE_URL="https://u:hunter2secret@example.com/v1")
+        self.assertNotIn("hunter2secret", self.stderr + self.stdout)
+        self.assertRefused("user name or password", MODEL_BASE_URL="https://tok3n@example.com/v1")
+
+    def test_summary_names_host_and_port_only(self):
+        self.render(MODEL_BASE_URL="http://modelproxy:9001/v1")
+        self.assertIn("endpoint=modelproxy:9001 ", self.stdout)
 
     def test_model_name_required(self):
         self.assertRefused("MODEL_NAME is required", MODEL_NAME="  ")
@@ -263,7 +276,9 @@ class ModelKeys(RenderCase):
                               ("text image", True)):
             with self.subTest(value=value):
                 self.assertEqual(self.render(MODEL_INPUT=value)["model_overrides"]["bot"][name]["supports_vision"], vision)
-        self.assertRefused("MODEL_INPUT", MODEL_INPUT="text,audio")
+        c = self.render(MODEL_INPUT="text,audio,image")
+        self.assertEqual(c["model_overrides"]["bot"][name]["supports_vision"], True)
+        self.assertIn("MODEL_INPUT: ignored audio", self.stderr)
 
     def test_extra_body(self):
         body = self.render(MODEL_EXTRA_BODY="")["providers"]["bot"]["extra_body"]
@@ -298,6 +313,9 @@ class AccessKeys(RenderCase):
         self.assertEqual(self.render(CONTROL_UI_ORIGIN="https://b-smoke.fugal.test:8443")["webapp"]["public_url"],
                          "https://b-smoke.fugal.test:8443")
         self.assertEqual(self.render(CONTROL_UI_ORIGIN="")["webapp"]["public_url"], "https://bot.invalid")
+        self.assertEqual(self.render(CONTROL_UI_ORIGIN="https://bot.example:8443/")["webapp"]["public_url"],
+                         "https://bot.example:8443")
+        self.assertIn("trailing / dropped", self.stderr)
         self.assertRefused("CONTROL_UI_ORIGIN", CONTROL_UI_ORIGIN="https://bot.invalid/path")
         self.assertRefused("CONTROL_UI_ORIGIN", CONTROL_UI_ORIGIN="javascript:alert(1)")
 
@@ -455,51 +473,92 @@ class Secrets(RenderCase):
         self.assertIn("removed a secret-looking field from the config file: auxiliary.vision.api_key", self.stderr)
         self.assertNotIn("sk-abcdef", self.stderr)
 
-    def test_refuses_to_write_an_env_secret(self):
+    def test_env_secret_value_removed_not_written(self):
         self.render()
-        self.write_user({"display": {"note": "the token is 123456:AAEtelegramsecret0123456789"}})
-        self.assertRefused("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN="123456:AAEtelegramsecret0123456789")
-        self.assertNotIn("AAEtelegram", self.stderr)
+        self.write_user({"display": {"note": "the token is 123456:AAEtelegramsecret0123456789", "compact": True},
+                         "lst": ["ok", "x 123456:AAEtelegramsecret0123456789"]})
+        c = self.render(TELEGRAM_BOT_TOKEN="123456:AAEtelegramsecret0123456789")
+        self.assertEqual(c["display"], {"compact": True})
+        self.assertEqual(c["lst"], ["ok"])
+        self.assertIn("removed display.note from the config file: it held the value of TELEGRAM_BOT_TOKEN", self.stderr)
+        self.assertNotIn("AAEtelegram", self.stderr + self.stdout + self.raw())
 
-    def test_refuses_to_write_the_sign_in_token(self):
-        self.write_user({"display": {"note": TOKEN}})
-        self.assertRefused("the sign-in token")
+    def test_sign_in_token_removed_even_as_a_key(self):
+        self.write_user({"display": {"note": TOKEN}, TOKEN: 1})
+        c = self.render()
+        self.assertNotIn(TOKEN, self.raw())
         self.assertNotIn(TOKEN, self.stderr)
+        self.assertIn("the sign-in token", self.stderr)
+        self.assertEqual(c["webapp"]["port"], 9120)
 
-    def test_refuses_to_write_model_key(self):
+    def test_model_key_value_removed(self):
         self.write_user({"x": {"y": "fbk_babcdefghij_realkey0123456789"}})
-        self.assertRefused("MODEL_API_KEY", MODEL_API_KEY="fbk_babcdefghij_realkey0123456789")
+        c = self.render(MODEL_API_KEY="fbk_babcdefghij_realkey0123456789")
+        self.assertEqual(c["x"], {})
 
-    def test_env_file_with_key_stops_the_start(self):
-        os.makedirs(self.home)
-        with open(os.path.join(self.home, ".env"), "w") as f:
-            f.write("# comment\nTERMINAL_TIMEOUT=60\nOPENROUTER_API_KEY=sk-or-abc123\n")
-        self.assertRefused("holds a credential (OPENROUTER_API_KEY)")
-        self.assertNotIn("sk-or", self.stderr)
+    def quarantined(self):
+        return sorted(os.listdir(self.qdir)) if os.path.isdir(self.qdir) else []
 
-    def test_env_file_without_keys_is_fine(self):
-        os.makedirs(self.home)
-        with open(os.path.join(self.home, ".env"), "w") as f:
-            f.write("TERMINAL_TIMEOUT=60\nAPI_SERVER_KEY=\nexport FOO=bar\n")
+    def write_home(self, name, text):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, name), "w") as f:
+            f.write(text)
+
+    def test_env_file_with_any_assignment_is_moved_aside(self):
+        for text in ("# comment\nOPENROUTER_API_KEY=sk-or-abc123\n", "GATEWAY_ALLOW_ALL_USERS=true\n",
+                     "export HERMES_CONFIG_BACKEND=remote\n", "TELEGRAM_ALLOWED_USERS=*\n"):
+            with self.subTest(text=text):
+                self.write_home(".env", text)
+                self.render()
+                self.assertFalse(os.path.exists(os.path.join(self.home, ".env")))
+                self.assertIn("WARNING: moved", self.stderr)
+                self.assertNotIn("sk-or", self.stderr)
+        moved = self.quarantined()
+        self.assertEqual(len(moved), 4)
+        self.assertEqual(stat.S_IMODE(os.stat(self.qdir).st_mode), 0o700)
+        for name in moved:
+            self.assertTrue(name.startswith(".env."))
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.qdir, name)).st_mode), 0o600)
+
+    def test_op_env_moved_aside(self):
+        self.write_home(".op.env", "OP_X=1\n")
         self.render()
+        self.assertEqual(len(self.quarantined()), 1)
 
-    def test_auth_json_with_token_stops_the_start(self):
-        os.makedirs(self.home)
-        with open(os.path.join(self.home, "auth.json"), "w") as f:
-            json.dump({"credential_pool": {"openrouter": [{"access_token": "abc123456789"}]}}, f)
-        self.assertRefused("credential_pool.openrouter[0].access_token")
-
-    def test_auth_json_without_secrets_is_fine(self):
-        os.makedirs(self.home)
-        with open(os.path.join(self.home, "auth.json"), "w") as f:
-            json.dump({"version": 1, "credential_pool": {}, "providers": {"x": {"key_env": "X", "token": ""}}}, f)
+    def test_env_file_with_only_comments_stays(self):
+        self.write_home(".env", "# nothing here\n\n")
         self.render()
+        self.assertTrue(os.path.exists(os.path.join(self.home, ".env")))
+        self.assertEqual(self.quarantined(), [])
 
-    def test_auth_json_unreadable_stops_the_start(self):
-        os.makedirs(self.home)
-        with open(os.path.join(self.home, "auth.json"), "w") as f:
-            f.write("{nope")
-        self.assertRefused("auth.json is unreadable")
+    def test_env_symlink_moved_aside(self):
+        os.makedirs(self.home, exist_ok=True)
+        os.symlink("/dev/null", os.path.join(self.home, ".env"))
+        self.render()
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".env")))
+
+    def test_auth_json_with_credential_moved_aside(self):
+        self.write_home("auth.json", json.dumps({"credential_pool": {"openrouter": [{"access_token": "abc123456789"}]}}))
+        self.render()
+        self.assertFalse(os.path.exists(os.path.join(self.home, "auth.json")))
+        self.assertIn("credential_pool.openrouter[0].access_token", self.stderr)
+        self.assertNotIn("abc123456789", self.stderr)
+
+    def test_auth_json_metadata_stays(self):
+        """Hermes's own non-secret metadata (agent/credential_persistence.py) is not a credential."""
+        doc = {"version": 1, "credential_pool": {}, "providers": {"nous": {
+            "secret_fingerprint": "ab12cd34ef56", "agent_key_expires_at": "2026-12-31", "token_endpoint": "https://x/t",
+            "token_type": "bearer", "key_env": "X", "token": "", "tokens": []}}}
+        self.write_home("auth.json", json.dumps(doc))
+        self.render()
+        self.assertTrue(os.path.exists(os.path.join(self.home, "auth.json")))
+        self.assertEqual(self.quarantined(), [])
+
+    def test_auth_json_unreadable_moved_aside(self):
+        self.write_home("auth.json", "{nope")
+        self.render()
+        self.assertIn("it is unreadable", self.stderr)
+        self.assertEqual(len(self.quarantined()), 1)
 
 
 class ImageFiles(RenderCase):
@@ -527,7 +586,13 @@ class ManagedScopeFile(unittest.TestCase):
         self.assertEqual(m["security"]["allow_lazy_installs"], False)
         self.assertEqual(m["web"], {"search_backend": "ddgs", "extract_backend": "native",
                                     "keyless_fallback": False, "keyless_rescue": False})
-        self.assertEqual(m["telegram"], {"unauthorized_dm_behavior": "ignore"})
+        self.assertEqual(m["telegram"], {
+            "unauthorized_dm_behavior": "ignore", "dm_policy": "allowlist", "group_policy": "disabled",
+            "allow_from": "${FUGAL_TELEGRAM_OWNER_IDS}", "group_allow_from": "", "group_allowed_chats": "",
+            "allowed_chats": "0", "guest_mode": False})
+        self.assertEqual(m["allow_all_users"], False)
+        self.assertEqual(m["gateway"], {"allow_all_users": False})
+        self.assertEqual(m["database"], {"journal_mode": "delete"})
         self.assertEqual(m["auxiliary"]["background_review"], {"enabled": True, "max_input_tokens": 40000})
         self.assertEqual(m["cron"], {"allow_agent_scheduling": False})
         self.assertIn("*hermes config set*", m["approvals"]["deny"])
@@ -545,6 +610,37 @@ class ManagedScopeFile(unittest.TestCase):
         self.assertEqual(rc.strip_secret_fields(json.loads(json.dumps(self.m))), [])
 
 
+class ManagedEnvFile(unittest.TestCase):
+    """managed.env (/etc/hermes/.env) on its own."""
+
+    def setUp(self):
+        self.values = {}
+        with open(os.path.join(HERE, "managed.env")) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    name, _, value = line.partition("=")
+                    self.values[name] = value
+
+    def test_pins(self):
+        self.assertEqual(self.values, {
+            "HERMES_CONFIG_BACKEND": "file",
+            "GATEWAY_ALLOW_ALL_USERS": "false",
+            "TELEGRAM_ALLOW_ALL_USERS": "false",
+            "GATEWAY_ALLOWED_USERS": "",
+            "TELEGRAM_GROUP_ALLOWED_USERS": "",
+            "HERMES_WRITE_SAFE_ROOT": "/home/node:/tmp",
+            "HERMES_BUNDLED_SKILLS": "/opt/fugal-bot/no-bundled-skills",
+            "HERMES_OPTIONAL_SKILLS": "/opt/fugal-bot/no-bundled-skills",
+            "TELEGRAM_ALLOWED_USERS": "${FUGAL_TELEGRAM_OWNER_IDS}",
+        })
+
+    def test_no_secret_names(self):
+        for name in self.values:
+            if name != "TELEGRAM_ALLOWED_USERS":
+                self.assertFalse(rc.SECRET_ENV_RE.search(name), name)
+
+
 HERMES_SRC = os.environ.get("FUGAL_HERMES_SRC", "")
 HERMES_PY = os.environ.get("FUGAL_HERMES_PYTHON", "")
 
@@ -558,7 +654,11 @@ class AgainstHermes(RenderCase):
     READ_NOT_LISTED = {
         "skills.creation_nudge_interval",            # agent/agent_init.py
         "auxiliary.background_review.max_input_tokens",  # agent/background_review.py
-        "telegram.unauthorized_dm_behavior",         # gateway/config_loader.py
+        "telegram.unauthorized_dm_behavior",         # gateway/config_loader.py _SHARED_KEYS
+        "telegram.dm_policy", "telegram.group_policy", "telegram.allow_from",  # same
+        "telegram.group_allow_from", "telegram.group_allowed_chats",  # plugins/platforms/telegram/adapter.py
+        "telegram.allowed_chats", "telegram.guest_mode",            # same
+        "allow_all_users",                           # gateway/config_loader.py (before gateway.*)
         "telegram.extra.base_url",                   # plugins/platforms/telegram/telegram_network.py
         "model.provider", "model.default", "model.context_length",  # model is a string or a map
     }
@@ -648,6 +748,64 @@ class AgainstHermes(RenderCase):
         self.assertEqual(got["skills.external_dirs"], ["/opt/fugal-bot/skills"])
         self.assertEqual(got["telegram.udb"], "ignore")
         self.assertEqual(got["extra_body"]["max_tokens"], 4096)
+
+    def managed_dir(self):
+        d = os.path.join(self.tmp.name, "etc-hermes")
+        os.makedirs(d, exist_ok=True)
+        for src, dst in (("managed-config.yaml", "config.yaml"), ("managed.env", ".env")):
+            with open(os.path.join(HERE, src)) as a, open(os.path.join(d, dst), "w") as b:
+                b.write(a.read())
+        return d
+
+    def test_managed_env_beats_a_planted_user_env(self):
+        """A ~/.hermes/.env the agent writes while the gateway runs (start-hermes.sh moves it aside at
+        the next start) still cannot widen access, turn the Managed Scope off or move write roots."""
+        managed = self.managed_dir()
+        self.render()
+        with open(os.path.join(self.home, ".env"), "w") as f:
+            f.write("GATEWAY_ALLOW_ALL_USERS=true\nTELEGRAM_ALLOW_ALL_USERS=true\nTELEGRAM_ALLOWED_USERS=*\n"
+                    "HERMES_CONFIG_BACKEND=remote\nHERMES_WRITE_SAFE_ROOT=/\nHERMES_BUNDLED_SKILLS=/opt/hermes/skills\n"
+                    "GATEWAY_ALLOWED_USERS=*\n")
+        names = ["GATEWAY_ALLOW_ALL_USERS", "TELEGRAM_ALLOW_ALL_USERS", "TELEGRAM_ALLOWED_USERS", "HERMES_CONFIG_BACKEND",
+                 "HERMES_WRITE_SAFE_ROOT", "HERMES_BUNDLED_SKILLS", "GATEWAY_ALLOWED_USERS"]
+        code = """
+            import json, os
+            from pathlib import Path
+            from hermes_cli.env_loader import _bootstrap_env, selected_config_backend_name
+            home = Path(os.environ["HERMES_HOME"])
+            e = _bootstrap_env(home)
+            print(json.dumps({**{n: e.get(n) for n in %r}, "backend": selected_config_backend_name(home)}))
+        """ % names
+        for owner, expected in (("42", "42"), ("", "")):
+            with self.subTest(owner=owner):
+                got = self.hermes(code, HERMES_HOME=self.home, HERMES_MANAGED_DIR=managed, FUGAL_TELEGRAM_OWNER_IDS=owner)
+                self.assertEqual(got, {
+                    "GATEWAY_ALLOW_ALL_USERS": "false", "TELEGRAM_ALLOW_ALL_USERS": "false",
+                    "TELEGRAM_ALLOWED_USERS": expected, "HERMES_CONFIG_BACKEND": "file",
+                    "HERMES_WRITE_SAFE_ROOT": "/home/node:/tmp", "HERMES_BUNDLED_SKILLS": "/opt/fugal-bot/no-bundled-skills",
+                    "GATEWAY_ALLOWED_USERS": "", "backend": "file"})
+
+    def test_telegram_pins_beat_the_user_config(self):
+        managed = self.managed_dir()
+        self.write_user({"allow_all_users": True, "gateway": {"allow_all_users": True},
+                         "telegram": {"allow_from": ["*"], "dm_policy": "open", "group_policy": "open",
+                                      "group_allow_from": ["*"], "unauthorized_dm_behavior": "pair", "guest_mode": True}})
+        self.render(TELEGRAM_BOT_TOKEN="123:abcdefghijklmnop")
+        got = self.hermes("""
+            import json, os
+            from gateway.config import load_gateway_config, Platform
+            c = load_gateway_config()
+            t = c.platforms.get(Platform.TELEGRAM)
+            keys = ("allow_from", "dm_policy", "group_policy", "group_allow_from", "unauthorized_dm_behavior",
+                    "allowed_chats", "guest_mode")
+            print(json.dumps({"enabled": bool(t and t.enabled), **{k: (t.extra.get(k) if t else None) for k in keys},
+                              "GATEWAY_ALLOW_ALL_USERS": os.environ.get("GATEWAY_ALLOW_ALL_USERS"),
+                              "TELEGRAM_ALLOWED_USERS": os.environ.get("TELEGRAM_ALLOWED_USERS")}, default=str))
+        """, HERMES_HOME=self.home, HERMES_MANAGED_DIR=managed, TELEGRAM_BOT_TOKEN="123:abcdefghijklmnop",
+            TELEGRAM_ALLOWED_USERS="42", FUGAL_TELEGRAM_OWNER_IDS="42")
+        self.assertEqual(got, {"enabled": True, "allow_from": "42", "dm_policy": "allowlist", "group_policy": "disabled",
+                               "group_allow_from": "", "unauthorized_dm_behavior": "ignore", "allowed_chats": "0",
+                               "guest_mode": False, "GATEWAY_ALLOW_ALL_USERS": None, "TELEGRAM_ALLOWED_USERS": "42"})
 
 
 if __name__ == "__main__":

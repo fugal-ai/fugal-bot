@@ -1,6 +1,7 @@
 """Renders the bot's own Hermes config ($HERMES_HOME/config.yaml) from the environment at every start.
 
-Runs as uid 1000 from entrypoint.sh on Hermes's Python (/opt/hermes/.venv/bin/python -I), which has
+Runs as uid 1000 on Hermes's Python, from entrypoint.sh and again from start-hermes.sh before every
+gateway start (supervisord restarts the gateway without the entrypoint), (/opt/hermes/.venv/bin/python -I), which has
 PyYAML. The existing file is read and deep-merged: the keys below are forced back to our values at
 every start, everything else the owner changed survives. The locks that never depend on the room
 (updates, installs, telemetry, sign-in methods, self-learning) are not here: they are in Hermes's
@@ -11,11 +12,15 @@ Secrets: none is ever written. The model key stays in the modelproxy service; th
 the variable that holds a placeholder (providers.bot.key_env). The Telegram token and the sign-in
 token stay in the process environment and a read-only file. Before writing, the output is checked
 for the value of every secret-looking variable in the environment and of the sign-in token file;
-a match stops the start (exit 2) and nothing is written. Secret-looking fields an earlier hand edit
+a field that holds one is removed (by path, with a log line; the value is never printed). Secret-looking fields an earlier hand edit
 left in the file (api_key, password, token, ...) are removed, by name, with a log line.
 
-The same start also refuses to go on (exit 2) if $HERMES_HOME/.env or auth.json holds a credential:
-Hermes's own setup commands write keys there, and nothing in this bot may (SECURITY-NOTES.md).
+Files Hermes loads that this bot never writes are moved aside before Hermes starts, never left in
+place and never a reason to stop: $HERMES_HOME/.env and .op.env with any assignment (Hermes loads
+them over the process environment, so a line there could widen who reaches the agent, move its
+write roots or switch its config backend; the Webapp's own Telegram setup also writes the token
+there), and auth.json holding a credential value (Hermes's own secret field names). They go to
+~/.fugal-quarantine/ (0700, files 0600, outside anything Hermes reads) with a plain warning.
 
 Environment (as written by the controller or compose; see DESIGN.md section 4.6 for the full map):
   MODEL_BASE_URL, MODEL_NAME (required)  the model, reached through the model proxy
@@ -62,6 +67,28 @@ KNOWN_TOOLSETS = frozenset({
     "discord_admin", "file", "image_gen", "kanban", "memory", "onboarding", "project", "safe",
     "search", "session_search", "skills", "terminal", "todo", "tts", "video", "video_gen", "vision",
     "web", "x_search",
+})
+# Extra Chromium flags on top of Hermes's own (browser/launcher.py _BASE_FLAGS already has
+# --disable-background-networking, --disable-component-update, --disable-sync, --no-first-run).
+# The spike saw Chrome for Testing still reach Google while open (DNS over HTTPS to 8.8.8.8, other
+# Google hosts) and show two banners; Hermes folds every --disable-features into one switch.
+CHROMIUM_ARGS = [
+    "--test-type",  # no "Chrome for Testing" / "--no-sandbox" banners
+    "--disable-features=DnsOverHttps,OptimizationHints,MediaRouter,AutofillServerCommunication,"
+    "CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions",
+    "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection",
+    "--no-pings",
+    "--disable-breakpad",
+    "--metrics-recording-only",
+]
+# Hermes's own names for a credential value in auth.json (agent/credential_persistence.py
+# _SECRET_VALUE_KEYS). Metadata such as secret_fingerprint or token_endpoint is not one.
+AUTH_SECRET_KEYS = frozenset({
+    "access_token", "refresh_token", "agent_key", "api_key", "apikey",
+    "api_token", "auth_token", "authorization", "bearer_token", "client_secret",
+    "credential", "credentials", "id_token", "oauth_token", "private_key",
+    "secret_key", "session_token", "password", "secret", "token", "tokens",
 })
 # Leaf names that hold a credential when non-empty. Removed from the file wherever they appear.
 SECRET_FIELDS = frozenset({
@@ -115,22 +142,33 @@ def int_env(env, name: str, default: int) -> int:
 
 def model_url(env) -> str:
     raw = need(env, "MODEL_BASE_URL").rstrip("/")
-    parts = urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    try:
+        parts = urlsplit(raw)
+        parts.port  # noqa: B018 -- raises on a bad port
+    except ValueError:
+        raise RenderError("MODEL_BASE_URL is not a valid address") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
         raise RenderError("MODEL_BASE_URL must be an http:// or https:// address")
+    if "@" in parts.netloc:
+        raise RenderError("MODEL_BASE_URL must not carry a user name or password (user:pass@); "
+                          "the model proxy holds the key")
     return raw
 
 
 def model_inputs(env) -> list[str]:
-    """Text always; "image" only for a model that takes image parts."""
-    kinds = ["text"]
+    """Text always; "image" only for a model that takes image parts. Other words are ignored with
+    a warning (a typo must not keep the bot from starting)."""
+    kinds, unknown = ["text"], []
     for kind in re.split(r"[\s,]+", one_env(env, "MODEL_INPUT").lower()):
         if not kind or kind == "text":
             continue
-        if kind != "image":
-            raise RenderError(f'MODEL_INPUT: unknown value "{kind[:20]}" (use text or text,image)')
-        if "image" not in kinds:
-            kinds.append("image")
+        if kind == "image":
+            if "image" not in kinds:
+                kinds.append("image")
+        elif kind[:20] not in unknown:
+            unknown.append(kind[:20])
+    if unknown:
+        log(f"MODEL_INPUT: ignored {', '.join(unknown)} (use text or text,image)")
     return kinds
 
 
@@ -180,6 +218,9 @@ def proxy_ip(env) -> str:
 
 def ui_origin(env) -> str:
     raw = one_env(env, "CONTROL_UI_ORIGIN") or DEFAULT_ORIGIN
+    if raw.endswith("/") and _ORIGIN_RE.match(raw.rstrip("/")):
+        log("CONTROL_UI_ORIGIN: trailing / dropped (an origin has no path)")
+        raw = raw.rstrip("/")
     if not _ORIGIN_RE.match(raw):
         raise RenderError("CONTROL_UI_ORIGIN must be an origin like https://bot.invalid")
     return raw
@@ -285,51 +326,92 @@ def secret_values(env, token_file: str) -> dict[str, str]:
     return out
 
 
-def check_no_credentials_on_disk(home: str) -> None:
-    """D14: Hermes's own setup commands write keys to $HERMES_HOME/.env and auth.json. Nothing in
-    this bot may; finding one stops the start, with the file and the variable named."""
-    env_file = os.path.join(home, ".env")
+def _has_assignment(path: str) -> bool:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                return True
+    return False
+
+
+def _auth_secret_path(node, path=""):
+    """Dotted path of the first credential value in auth.json, or None."""
+    if is_obj(node):
+        for k, v in node.items():
+            p = f"{path}.{k}" if path else str(k)
+            if str(k).lower() in AUTH_SECRET_KEYS and (
+                    (isinstance(v, str) and v.strip()) or (isinstance(v, (dict, list)) and v)):
+                return p
+            found = _auth_secret_path(v, p)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            found = _auth_secret_path(v, f"{path}[{i}]")
+            if found:
+                return found
+    return None
+
+
+def quarantine(path: str, qdir: str, why: str) -> None:
+    """Move *path* into *qdir* (0700; the file 0600). If it cannot be moved, delete it: Hermes must
+    not load it either way."""
+    stamp = time.strftime("%Y%m%dT%H%M%S")
     try:
-        with open(env_file, encoding="utf-8-sig") as f:
-            lines = f.read().splitlines()
-    except FileNotFoundError:
-        lines = []
+        os.makedirs(qdir, mode=0o700, exist_ok=True)
+        os.chmod(qdir, 0o700)
+        n, dest = 0, os.path.join(qdir, f"{os.path.basename(path)}.{stamp}")
+        while os.path.lexists(dest):
+            n += 1
+            dest = os.path.join(qdir, f"{os.path.basename(path)}.{stamp}.{n}")
+        link = os.path.islink(path)
+        os.replace(path, dest)
+        if not link:
+            os.chmod(dest, 0o600)
+        where = f"moved {path} to {dest}"
     except OSError as e:
-        raise RenderError(f"{env_file} cannot be read ({e.strerror})") from None
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        where = f"deleted {path} (could not move it aside: {e.strerror})"
+    log(f"WARNING: {where}: {why}. This bot keeps no keys or settings there; "
+        "Telegram and the model are set by the bot's operator.")
+
+
+def quarantine_credentials(home: str, qdir: str) -> list[str]:
+    """Move aside the files Hermes would load that this bot never writes (see the module doc).
+    Returns the paths moved. Never raises for a bad file: it is moved instead."""
+    moved = []
+    for name in (".env", ".op.env"):
+        path = os.path.join(home, name)
+        if not os.path.isfile(path) and not os.path.islink(path):
             continue
-        name, _, value = line.partition("=")
-        name = name.strip().removeprefix("export ").strip()
-        value = value.strip().strip("'\"")
-        if value and SECRET_ENV_RE.search(name):
-            raise RenderError(f"{env_file} holds a credential ({name}); this bot keeps no key on "
-                              "disk. Remove the line, then restart.")
-    auth_file = os.path.join(home, "auth.json")
-    try:
-        with open(auth_file, encoding="utf-8-sig") as f:
-            auth = json.load(f)
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError):
-        raise RenderError(f"{auth_file} is unreadable; this bot keeps no credentials there. "
-                          "Remove it, then restart.") from None
-
-    def walk(node, path):
-        if is_obj(node):
-            for k, v in node.items():
-                p = f"{path}.{k}" if path else str(k)
-                if isinstance(v, str) and v.strip() and re.search(r"(token|key|secret|password)", str(k), re.I) \
-                        and not str(k).lower().endswith(("_env", "_id", "_type")):
-                    raise RenderError(f"{auth_file} holds a credential ({p}); this bot keeps no key on "
-                                      "disk. Remove it, then restart.")
-                walk(v, p)
-        elif isinstance(node, list):
-            for i, v in enumerate(node):
-                walk(v, f"{path}[{i}]")
-
-    walk(auth, "")
+        try:
+            bad = os.path.islink(path) or _has_assignment(path)
+        except OSError:
+            bad = True
+        if bad:
+            quarantine(path, qdir, f"Hermes would load it over the bot's environment ({name})")
+            moved.append(path)
+    path = os.path.join(home, "auth.json")
+    if os.path.isfile(path) or os.path.islink(path):
+        why = None
+        try:
+            if os.path.islink(path):
+                why = "a link"
+            else:
+                with open(path, encoding="utf-8-sig") as f:
+                    found = _auth_secret_path(json.load(f))
+                if found:
+                    why = f"it holds a credential ({found})"
+        except (OSError, ValueError):
+            why = "it is unreadable"
+        if why:
+            quarantine(path, qdir, why)
+            moved.append(path)
+    return moved
 
 
 def build(env, current: dict, applied: dict, chromium_file: str):
@@ -388,6 +470,7 @@ def build(env, current: dict, applied: dict, chromium_file: str):
             # agent's too). Hermes's backup rules and ours leave browser-profile out.
             "user_data_dir": os.path.join(env.get("HERMES_HOME") or "/home/node/.hermes", "browser-profile"),
             "use_real_profile": False,
+            "chromium_args": list(CHROMIUM_ARGS),
             "command_timeout": 60,
             "inactivity_timeout": 120,
         },
@@ -429,12 +512,39 @@ def build(env, current: dict, applied: dict, chromium_file: str):
 
     next_applied = {"toolsDeny": deny} if deny else {}
     summary = (f"config rendered: model={PROVIDER}/{name} input={'+'.join(inputs)} "
-               f"endpoint={urlsplit(base_url).netloc} max_tokens={max_tokens} "
+               f"endpoint={urlsplit(base_url).hostname}{':' + str(urlsplit(base_url).port) if urlsplit(base_url).port else ''} max_tokens={max_tokens} "
                f"webapp={webapp_host}:{WEBAPP_PORT} exec={exec_mode} "
                f"telegram={'on' if telegram_on else 'off'}"
                f"{' extra-body-fields=' + ','.join(sorted(k for k in body if k != 'max_tokens')) if len(body) > 1 else ''}"
                f"{' recap=off' if recap_off else ''} toolsets-disabled={len(forced['agent']['disabled_toolsets'])}")
     return out, next_applied, summary
+
+
+def strip_secret_values(node, secrets: dict, path=""):
+    """Remove every entry whose key or string value contains a secret value; returns
+    (path, variable name) pairs."""
+    removed = []
+    if is_obj(node):
+        for k in list(node):
+            p = f"{path}.{k}" if path else str(k)
+            v = node[k]
+            in_key = next((n for n, val in secrets.items() if val in str(k)), None)
+            hit = in_key or next((n for n, val in secrets.items() if isinstance(v, str) and val in v), None)
+            if hit:
+                del node[k]
+                removed.append((f"{path}.<a key>" if path and in_key else "<a key>" if in_key else p, hit))
+            else:
+                removed += strip_secret_values(v, secrets, p)
+    elif isinstance(node, list):
+        for i in range(len(node) - 1, -1, -1):
+            v = node[i]
+            hit = next((n for n, val in secrets.items() if isinstance(v, str) and val in v), None)
+            if hit:
+                del node[i]
+                removed.append((f"{path}[{i}]", hit))
+            else:
+                removed += strip_secret_values(v, secrets, f"{path}[{i}]")
+    return removed
 
 
 def write_atomic(path: str, text: str) -> None:
@@ -456,9 +566,10 @@ def main(env=None) -> int:
     applied_path = os.path.join(home, "fugal-bot-applied.json")
     chromium_file = env.get("FUGAL_CHROMIUM_PATH_FILE") or CHROMIUM_PATH_FILE
     token_file = env.get("FUGAL_TOKEN_FILE") or TOKEN_FILE
+    qdir = env.get("FUGAL_QUARANTINE_DIR") or os.path.join(env.get("HOME") or "/home/node", ".fugal-quarantine")
     try:
         os.makedirs(home, mode=0o700, exist_ok=True)
-        check_no_credentials_on_disk(home)
+        quarantine_credentials(home, qdir)
 
         current: dict = {}
         if os.path.exists(cfg_path):
@@ -486,8 +597,11 @@ def main(env=None) -> int:
             pass
 
         config, next_applied, summary = build(env, current, applied, chromium_file)
+        secrets = secret_values(env, token_file)
+        for where, name in strip_secret_values(config, secrets):
+            log(f"removed {where} from the config file: it held the value of {name}")
         text = yaml.safe_dump(config, sort_keys=False, allow_unicode=True, default_flow_style=False)
-        for name, value in secret_values(env, token_file).items():
+        for name, value in secrets.items():
             if value in text:
                 raise RenderError(f"refusing to write the config: it would contain the value of "
                                   f"{name}. Nothing was written.")

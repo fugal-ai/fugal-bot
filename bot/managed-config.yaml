@@ -66,12 +66,28 @@ dashboard:
   oauth: {client_id: "", portal_url: ""}
   basic_auth: {username: ""}
 
-# --- Telegram: only the allow-listed owner (TELEGRAM_ALLOWED_USERS, set by start-hermes.sh); a
-# stranger's message gets no answer and no pairing code, and nobody is let in by a wildcard ---
-telegram:
-  unauthorized_dm_behavior: "ignore"
+# --- Telegram: only the owner. start-hermes.sh puts the numeric ids from the controller's
+# TELEGRAM_ALLOWED_USER_IDS into FUGAL_TELEGRAM_OWNER_IDS (and TELEGRAM_ALLOWED_USERS); ${...} in this
+# file expands against the process environment only, and Hermes's config-to-env bridge lets a
+# config allow_from beat the process env, so the list is pinned here, where the agent cannot widen
+# it. Empty = nobody. A stranger gets no answer and no pairing code; no groups; no wildcard grant.
+allow_all_users: false
 gateway:
   allow_all_users: false
+telegram:
+  unauthorized_dm_behavior: "ignore"
+  dm_policy: "allowlist"
+  group_policy: "disabled"
+  allow_from: "${FUGAL_TELEGRAM_OWNER_IDS}"
+  group_allow_from: ""
+  group_allowed_chats: ""
+  allowed_chats: "0"
+  guest_mode: false
+
+# --- SQLite: Hermes sees the bind-mounted home as a cross-VM file system and gives up WAL anyway
+# (spike, BOARD.md Log 14); rollback journal explicitly, so a backup never meets a -wal file ---
+database:
+  journal_mode: "delete"
 
 # --- self-learning on, first-party only: skills the agent writes go to ~/.hermes/skills ---
 skills:
