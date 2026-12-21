@@ -1,39 +1,38 @@
-// Browser-level check of the web chat through the password proxy (TEST ONLY).
-// Run by scripts/smoke.sh inside a throwaway container made from the bot image
-// (it already has Chromium and playwright-core), pointed at the proxy's
-// published port like a real browser:
-//   docker run --rm -i -e UI_BASE -e ACCESS_PASSWORD -e UI_MESSAGE ... --entrypoint node <bot image> - < scripts/ui-check.mjs
-// Checks:
-//   1. websocket handshake with a SAME-origin Origin gets past the origin check
-//   2. the same with a CROSS-site Origin is refused for its origin
-//   3. real Chromium: log in, the chat page connects (no "origin not allowed"),
-//      a message sent from the page gets an assistant reply.
+// Browser-level check of the Hermes Webapp through our gate and proxy (TEST ONLY).
+// Run by scripts/smoke.sh and scripts/hosted-test.sh in a throwaway container
+// made from scripts/ui-runner/Dockerfile (the bot image plus playwright-core,
+// driving Hermes's own pinned Chromium), pointed at the proxy like a browser:
+//   docker run --rm -i -e UI_BASE -e ACCESS_PASSWORD -e UI_MESSAGE ... --entrypoint node <ui-runner image> --input-type=module - < scripts/ui-check.mjs
+// Each check prints "PASS  D18 <item>: ..." or "FAIL  D18 <item>: ...", where
+// <item> names the release test it belongs to (DESIGN D18):
+//   D18 webapp-origin       same-origin requests pass, another Origin gets 403 at the proxy
+//   D18 webapp-no-login     the Webapp opens behind the gate with no Hermes login page
+//   D18 webapp-no-onboarding  no first-run wizard covers the chat
+//   D18 webapp-chat         a message sent from the page gets an assistant reply
+//   D18 webapp-stale-cookie   the same with stale Hermes session cookies in the browser
+//   D18 desktop             /desktop/ shows the bot's screen with no password prompt
 // With UI_SSO=1 (the gate runs with GATE_SSO=on) the same checks run the way a
-// hosted bot is used: signed in by a one-time token, inside a frame on the
-// page of another origin of the same site, over HTTPS (scripts/sso-edge.Caddyfile
-// is the stand-in for the site and for what ends TLS). Added checks: what the
-// frame does without a session, the cookie, who may frame the bot, what a
+// hosted bot is used: signed in by a one-time token, inside a frame on the page
+// of another origin of the same site, over HTTPS (scripts/sso-edge.Caddyfile is
+// the stand-in for the site and for what ends TLS). Added "hosted:" checks: what
+// the frame does without a session, the cookie, who may frame the bot, what a
 // sibling host can do with the user's cookie, sign-out.
-// With UI_EXPECT_NAME (and optionally UI_EXPECT_EMOJI, UI_EXPECT_ACCENT) it also
-// checks that the bot's name, emoji and accent colour show in the chat page,
-// wherever that page is (in hosted mode: inside the frame).
-// UI_DESKTOP_WAIT (seconds, default 45) is how long /desktop/ may take to show
-// the screen; raise it for a slow host.
-// Prints PASS/FAIL lines; exits 1 if any check failed.
+// Selectors are Hermes's own (H:apps/desktop/e2e/core/harness.ts:600-860):
+// the composer, the thread viewport and the assistant message roots.
+// UI_DESKTOP_WAIT (seconds, default 45): how long /desktop/ may take.
+// Exits 1 if any check failed.
 import { createHmac, createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const require = createRequire("/app/");
-const WebSocket = require("ws");
+const require = createRequire("/opt/ui-runner/");
 const { chromium } = require("playwright-core");
+const CHROMIUM = readFileSync("/etc/hermes/chromium-executable-path", "utf8").trim();
 
 const BASE = (process.env.UI_BASE || "").replace(/\/+$/, "");
 const PASSWORD = process.env.ACCESS_PASSWORD || "";
-const MODEL = process.env.UI_MODEL || ""; // e.g. "scripted/tools": sent as "/model ..."
-const MESSAGE = process.env.UI_MESSAGE || "Please use your computer, then tell me you are done.";
+const MESSAGE = process.env.UI_MESSAGE || "Hello! Please reply with one short sentence.";
 const EXPECT = process.env.UI_EXPECT || ""; // text the reply must contain ("" = any reply)
-// How long /desktop/ may take to show the bot's screen, in seconds. The first
-// connection took 8 to 10 s in a sandbox room; the check ends as soon as it is there.
 const DESKTOP_WAIT = Math.max(1, Number(process.env.UI_DESKTOP_WAIT) || 45) * 1000;
 // ---- hosted sign-in (UI_SSO=1) ---------------------------------------------------
 const SSO = process.env.UI_SSO === "1";
@@ -43,10 +42,14 @@ const SIBLING = (process.env.UI_SSO_SIBLING || "").replace(/\/+$/, ""); // anoth
 const STRANGER = (process.env.UI_SSO_STRANGER || "").replace(/\/+$/, ""); // another site
 const BOT_ID = process.env.GATE_BOT_ID || "";
 const COOKIE = "__Host-pb_session";
-// ---- identity (optional) ----------------------------------------------------------
-const NAME = process.env.UI_EXPECT_NAME || "";
-const EMOJI = process.env.UI_EXPECT_EMOJI || "";
-const ACCENT = (process.env.UI_EXPECT_ACCENT || "").toLowerCase();
+// ---- Hermes Webapp ----------------------------------------------------------------
+const COMPOSER = '[data-slot="composer-root"] [contenteditable="true"]';
+const VIEWPORT = '[data-slot="aui_thread-viewport"]';
+const ASSISTANT = '[data-slot="aui_assistant-message-root"]';
+const SPLASH = '[data-slot="discovery-splash-layer"]';
+// Hermes's own session cookies (H:hermes_cli/dashboard_auth/cookies.py:36-40). Behind our
+// gate the proxy strips Cookie on the Hermes routes, so stale ones must change nothing.
+const STALE = ["hermes_session_at", "hermes_session_rt", "hermes_session_provider"];
 let failed = 0;
 const pass = (m) => console.log(`PASS  ${m}`);
 const fail = (m) => { console.log(`FAIL  ${m}`); failed++; };
@@ -59,91 +62,81 @@ function mintToken(ttl = 60) {
 }
 
 async function login() {
-  if (SSO) {
-    const r = await fetch(`${BASE}/_gate/sso`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: mintToken(), next: "/" }),
-    });
-    const c = (r.headers.get("set-cookie") || "").split(";")[0];
-    if (r.status !== 303 || !c.startsWith(`${COOKIE}=`)) throw new Error(`sign-in by token failed: ${r.status}`);
-    return c;
-  }
-  const r = await fetch(`${BASE}/_gate/login`, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ password: PASSWORD, next: "/" }),
+  const path = SSO ? "/_gate/sso" : "/_gate/login";
+  const body = SSO ? { token: mintToken(), next: "/" } : { password: PASSWORD, next: "/" };
+  const r = await fetch(`${BASE}${path}`, {
+    method: "POST", redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", ...(SSO ? { origin: SITE } : {}) },
+    body: new URLSearchParams(body),
   });
   const c = (r.headers.get("set-cookie") || "").split(";")[0];
-  if (r.status !== 303 || !c) throw new Error(`login failed: ${r.status}`);
+  if (r.status !== 303 || !c) throw new Error(`gate sign-in failed: ${r.status}`);
   return c;
 }
 
-// Opens the gateway websocket with the given Origin, answers nothing but a
-// minimal connect request, and returns the first error text the gateway sends
-// (or "" if it got past the origin check to a different error / success).
-function wsProbe(cookie, origin) {
-  return new Promise((resolve) => {
-    const url = BASE.replace(/^http/, "ws") + "/";
-    const ws = new WebSocket(url, { headers: { Cookie: cookie, Origin: origin } });
-    const done = (v) => { try { ws.close(); } catch {} resolve(v); };
-    const t = setTimeout(() => done("timeout"), 15000);
-    ws.on("unexpected-response", (_req, res) => { clearTimeout(t); done(`http ${res.statusCode}`); });
-    ws.on("error", (e) => { clearTimeout(t); done(`error ${e.message}`); });
-    ws.on("message", (buf) => {
-      let m;
-      try { m = JSON.parse(String(buf)); } catch { return; }
-      if (m.type === "event" && m.event === "connect.challenge") {
-        ws.send(JSON.stringify({
-          type: "req", id: "probe-1", method: "connect",
-          params: { minProtocol: 1, maxProtocol: 99, client: { id: "openclaw-control-ui", mode: "webchat", version: "probe", platform: "web" }, role: "operator", scopes: ["operator.read"] },
-        }));
-      } else if (m.type === "res") {
-        clearTimeout(t);
-        done(m.ok ? "ok" : JSON.stringify(m.error || m).slice(0, 300));
-      }
-    });
-    ws.on("close", (code, reason) => { clearTimeout(t); done(`closed ${code} ${String(reason).slice(0, 200)}`); });
-  });
+// Node's fetch lets a test set Origin; a browser would not. -> HTTP status.
+async function originProbe(cookie, origin, path = "/api/auth/me") {
+  try {
+    const r = await fetch(`${BASE}${path}`, { headers: { cookie, ...(origin ? { origin } : {}) }, redirect: "manual" });
+    return r.status;
+  } catch (e) {
+    return `error ${e.message}`;
+  }
 }
 
-const isOriginError = (s) => /origin/i.test(s);
+// What the Webapp shows in `view` (the page, or the frame in hosted mode).
+const look = (view) => view.evaluate(({ COMPOSER, SPLASH }) => {
+  const splash = document.querySelector(SPLASH);
+  const box = document.querySelector(COMPOSER);
+  const r = box ? box.getBoundingClientRect() : null;
+  const hit = r && r.width > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+  return {
+    path: location.pathname,
+    title: document.title,
+    password: !!document.querySelector('input[type="password"]'),
+    splash: !!(splash && splash.getBoundingClientRect().width > 0),
+    composer: !!box,
+    composerFree: !!(hit && box.closest('[data-slot="composer-root"]').contains(hit)),
+    text: (document.body.innerText || "").slice(0, 400),
+  };
+}, { COMPOSER, SPLASH }).catch((e) => ({ path: "", error: e.message }));
 
-// The name, emoji and accent colour from the environment, as the chat page
-// shows them. They arrive over the websocket shortly after the page connects.
-async function identityChecks(page, view) {
-  const where = SSO ? "in the frame, " : "";
-  let seen = {};
-  for (let i = 0; i < 20; i++) {
-    seen = await view.evaluate(() => ({
-      title: document.title,
-      text: document.body.innerText,
-      html: document.documentElement.outerHTML,
-      accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toLowerCase(),
-    })).catch(() => ({ title: "", text: "", html: "", accent: "" }));
-    if (seen.title.includes(NAME) && seen.text.includes(NAME)) break;
+// Wait for the chat to be usable; report login and onboarding on the way.
+async function webappChecks(page, view, label) {
+  let v = await look(view);
+  for (const t0 = Date.now(); !(v.composer && v.composerFree) && Date.now() - t0 < 90000;) {
+    if (v.path && v.path.startsWith("/login")) break;
     await page.waitForTimeout(1500);
+    v = await look(view);
   }
-  console.log(`      chat page title: "${seen.title}"; accent: ${seen.accent}`);
-  if (seen.title.includes(NAME) && seen.text.includes(NAME)) pass(`browser: ${where}the web chat shows the bot's name ("${NAME}") in the page title and on the page`);
-  else fail(`browser: ${where}the web chat does not show the name "${NAME}"`);
-  if (EMOJI) {
-    if (seen.html.includes(EMOJI)) pass(`browser: ${where}the bot's emoji (${EMOJI}) is on the page`);
-    else fail(`browser: ${where}the emoji ${EMOJI} is not on the page`);
+  console.log(`      ${label}: ${JSON.stringify({ ...v, text: (v.text || "").slice(0, 160) })}`);
+  if (!(v.path || "").startsWith("/login") && !v.password && v.composer) {
+    pass(`D18 webapp-no-login${label === "first open" ? "" : "-" + label}: the Webapp opened behind the gate with no Hermes login (${v.path})`);
+  } else fail(`D18 webapp-no-login: ${label}: a Hermes login page or no chat (${v.path}${v.password ? ", password field" : ""})`);
+  if (!v.splash && v.composerFree) pass(`D18 webapp-no-onboarding: ${label}: no first-run wizard; the composer takes input`);
+  else fail(`D18 webapp-no-onboarding: ${label}: something covers the chat (splash ${v.splash}, composer free ${v.composerFree})`);
+  return v.composer && v.composerFree;
+}
+
+// Send a message from the page; wait for a new assistant message that stops changing.
+async function chatRoundTrip(page, view, text) {
+  const count = () => view.locator(`${VIEWPORT} ${ASSISTANT}`).count().catch(() => 0);
+  const lastText = () => view.locator(`${VIEWPORT} ${ASSISTANT}`).last().innerText().catch(() => "");
+  const before = await count();
+  const box = view.locator(COMPOSER).first();
+  await box.click();
+  await page.keyboard.type(text);
+  await page.keyboard.press("Enter");
+  let got = "", stable = 0;
+  for (const t0 = Date.now(); Date.now() - t0 < 240000;) {
+    await page.waitForTimeout(2000);
+    if ((await count()) <= before) continue;
+    const now = (await lastText()).trim();
+    stable = now && now === got ? stable + 1 : 0;
+    got = now;
+    if (stable >= 2 && (!EXPECT || got.includes(EXPECT))) return got;
   }
-  if (ACCENT) {
-    if (seen.accent === ACCENT) pass(`browser: ${where}the accent colour is ${ACCENT}`);
-    else fail(`browser: ${where}the accent colour is "${seen.accent}", expected ${ACCENT}`);
-  }
-  // bot/patch-openclaw.mjs: our product name instead of upstream's, our starter prompts.
-  if (!/OpenClaw/.test(seen.title)) pass(`browser: ${where}the page title does not say OpenClaw`);
-  else fail(`browser: ${where}the page title "${seen.title}" says OpenClaw`);
-  const ours = ["Send me a daily briefing", "Watch a subnet for me", "Watch a miner or validator hotkey"];
-  if (ours.every((s) => seen.text.includes(s))) pass(`browser: ${where}the empty chat shows the Fugal starter prompts`);
-  else if (/What can you do\?|Recent chats/.test(seen.text)) fail(`browser: ${where}the empty chat shows upstream's starters or "Recent chats", not ours`);
-  else console.log(`      (the chat is not empty here, so no starter prompts are shown)`);
+  return got ? `(unfinished) ${got}` : "";
 }
 
 // ---- hosted: the bot inside a frame on the site's page ---------------------------------
@@ -179,7 +172,7 @@ async function openFramed(context, page) {
   } else fail("hosted: a frame without a session did not report auth-required to the page around it");
 
   await postToken(page, "/");
-  await frame.locator("textarea").first().waitFor({ state: "visible", timeout: 60000 });
+  await frame.locator(COMPOSER).first().waitFor({ state: "visible", timeout: 60000 });
   pass("hosted: the token posted into the frame signs it in and the chat opens there");
 
   const mine = (await context.cookies(BOT)).filter((c) => c.name === COOKIE);
@@ -205,7 +198,7 @@ async function hostedBoundaries(browser, context, page) {
     await p.evaluate((u) => { document.getElementById("botFrame").src = u; }, `${BOT}/`);
     await p.waitForTimeout(5000);
     const f = p.frame({ name: "fugalbot" });
-    const boxes = await f.locator("textarea").count().catch(() => 0);
+    const boxes = await f.locator(COMPOSER).count().catch(() => 0);
     const text = await f.locator("body").innerText().catch(() => "");
     const refused = logs.some((l) => /frame-ancestors/.test(l)) || f.url().startsWith("chrome-error:");
     console.log(`      framed by ${origin}: frame at ${f.url()}; ${logs.filter((l) => /frame-ancestors/.test(l)).join(" | ").slice(0, 260)}`);
@@ -232,7 +225,7 @@ async function hostedBoundaries(browser, context, page) {
       p.on("response", (r) => { if (r.url().startsWith(`${BOT}/v1/`)) seen.push(r.status()); });
       await p.evaluate((u) => fetch(`${u}/v1/chat/completions`, {
         method: "POST", mode: "no-cors", credentials: "include", headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ model: "openclaw/default", messages: [{ role: "user", content: "from a sibling host" }] }),
+        body: JSON.stringify({ model: "hermes-agent", messages: [{ role: "user", content: "from a sibling host" }] }),
       }).then(() => "sent", (e) => `error ${e.message}`), BOT);
       await p.waitForTimeout(1000);
       console.log(`      POST to the bot's API from the sibling host, with the user's cookie -> ${JSON.stringify(seen)}`);
@@ -275,26 +268,24 @@ async function main() {
   const cookie = await login();
   const u = new URL(BASE);
 
-  const same = await wsProbe(cookie, u.origin);
-  console.log(`      same-origin connect -> ${same}`);
-  if (!isOriginError(same) && !same.startsWith("http ") && same !== "timeout") pass("websocket: same-origin browser Origin accepted by the origin check");
-  else fail("websocket: same-origin browser Origin refused");
+  // The proxy's Origin rule (DESIGN §5.4 step 3), before anything reaches Hermes.
+  const same = await originProbe(cookie, SSO ? BOT : u.origin);
+  const none = await originProbe(cookie, "");
+  const other = await originProbe(cookie, "https://evil.example");
+  console.log(`      /api/auth/me with the gate cookie: same origin -> ${same}, no Origin -> ${none}, https://evil.example -> ${other}`);
+  if (same === 200 && none === 200) pass("D18 webapp-origin: same-origin (and Origin-less) requests reach the Webapp's API, signed in");
+  else fail(`D18 webapp-origin: same-origin request got ${same}, no Origin got ${none} (want 200)`);
+  if (other === 403) pass("D18 webapp-origin: a request with another Origin is refused at the proxy (403)");
+  else fail(`D18 webapp-origin: another Origin got ${other} (want 403)`);
 
-  const cross = await wsProbe(cookie, "https://evil.example");
-  console.log(`      cross-site connect -> ${cross}`);
-  if (isOriginError(cross) || cross.startsWith("http 403")) pass("websocket: cross-site Origin refused");
-  else fail("websocket: cross-site Origin NOT refused");
-
-  // Real browser.
-  const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true,
-    args: ["--no-sandbox", ...(SSO ? ["--ignore-certificate-errors"] : [])] });
+  const browser = await chromium.launch({ executablePath: CHROMIUM, headless: true,
+    args: ["--no-sandbox", "--disable-dev-shm-usage", ...(SSO ? ["--ignore-certificate-errors"] : [])] });
   try {
     const context = await browser.newContext({ ignoreHTTPSErrors: SSO });
     const page = await context.newPage();
     const logs = [];
     page.on("console", (m) => logs.push(m.text()));
-    // `view` is where the bot's own pages are: the page itself, or (hosted)
-    // the frame on the site's page.
+    // `view` is where the bot's pages are: the page itself, or (hosted) the frame on the site's page.
     let view = page.mainFrame();
     if (SSO) {
       view = await openFramed(context, page);
@@ -303,55 +294,47 @@ async function main() {
       await page.fill('input[name="password"]', PASSWORD);
       await Promise.all([page.waitForNavigation({ waitUntil: "domcontentloaded" }), page.click('button[type="submit"]')]);
     }
-    const box = view.locator("textarea").first();
-    await box.waitFor({ state: "visible", timeout: 60000 });
-    await page.waitForTimeout(3000);
-    const body0 = await view.locator("body").innerText();
-    if (/origin not allowed/i.test(body0) || logs.some((l) => /origin not allowed|origin-mismatch/i.test(l))) {
-      fail("browser: chat page shows 'origin not allowed'");
-    } else {
-      pass("browser: chat page loaded and connected (no origin error)");
-    }
-    if (NAME) await identityChecks(page, view);
-    const send = async (text) => { await box.fill(text); await box.press("Enter"); };
-    if (MODEL) { await send(`/model ${MODEL}`); await page.waitForTimeout(4000); }
-    // A finished assistant turn shows "Done in N seconds" under the reply. A
-    // session that already holds a finished turn shows only the newest such
-    // line, so counting them never goes up there: instead our message must be
-    // on the page once more than before, with a "Done in" after it.
-    const occurrences = (t, x) => t.split(x).length - 1;
-    const sentBefore = occurrences(await view.locator("body").innerText(), MESSAGE);
-    const answered = (t) => occurrences(t, MESSAGE) > sentBefore && /Done in \d+/.test(t.slice(t.lastIndexOf(MESSAGE)));
-    await send(MESSAGE);
-    const t0 = Date.now();
-    let ok = false, text = "";
-    while (Date.now() - t0 < 240000) {
-      await page.waitForTimeout(3000);
-      text = await view.locator("body").innerText();
-      if (answered(text) && (!EXPECT || text.includes(EXPECT))) { ok = true; break; }
-    }
-    if (ok) pass(`browser: message sent from the page got a reply${EXPECT ? ` containing "${EXPECT}"` : ""}`);
-    else { fail("browser: no reply in the page within 240 s"); console.log(text.slice(-800)); }
+    const usable = await webappChecks(page, view, "first open");
+    if (usable) {
+      const reply = await chatRoundTrip(page, view, MESSAGE);
+      console.log(`      reply in the page: ${JSON.stringify(reply.slice(0, 200))}`);
+      if (reply && !reply.startsWith("(unfinished)")) pass(`D18 webapp-chat: a message sent from the page got an assistant reply${EXPECT ? ` containing "${EXPECT}"` : ""}`);
+      else fail("D18 webapp-chat: no finished reply in the page within 240 s");
+    } else fail("D18 webapp-chat: not tried, the chat was not usable");
 
-    // The desktop page: noVNC must connect on its own (VNC password comes in
-    // the URL fragment) without asking for credentials.
+    // Stale Hermes cookies on the bot's host (an old session, another deployment): the
+    // proxy drops Cookie on the Hermes routes, so the injected token still applies.
+    const host = SSO ? BOT : BASE;
+    await context.addCookies(STALE.map((name) => ({ name, value: "stale-from-an-old-session", url: host })));
+    if (SSO) await postToken(page, "/");
+    else await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    if (await webappChecks(page, view, "stale-cookie")) {
+      const reply = await chatRoundTrip(page, view, MESSAGE);
+      if (reply && !reply.startsWith("(unfinished)")) pass("D18 webapp-stale-cookie: with stale Hermes cookies the chat still works, no second login");
+      else fail("D18 webapp-stale-cookie: no finished reply with stale Hermes cookies");
+    } else fail("D18 webapp-stale-cookie: the chat was not usable with stale Hermes cookies");
+    if (logs.some((l) => /origin not allowed|forbidden origin|401/i.test(l))) {
+      console.log(`      console: ${logs.filter((l) => /origin|401|403/i.test(l)).slice(0, 5).join(" | ").slice(0, 400)}`);
+    }
+
+    // The desktop page: noVNC connects on its own (the VNC password is in the URL fragment).
     if (SSO) await postToken(page, "/desktop/");   // a fresh token with next=/desktop/, as the site does
     else await page.goto(`${BASE}/desktop/`, { waitUntil: "domcontentloaded" });
-    const look = () => view.evaluate(() => ({
+    const vncLook = () => view.evaluate(() => ({
       url: location.pathname,
       askedForPassword: !!document.querySelector("#noVNC_credentials_dlg.noVNC_open"),
       canvas: [...document.querySelectorAll("#noVNC_container canvas, canvas")].some((c) => c.width > 100),
       status: (document.querySelector("#noVNC_status")?.textContent || "").trim().slice(0, 80),
     })).catch(() => ({ url: "", askedForPassword: false, canvas: false, status: "(page still loading)" }));
     const connected = (v) => v.url.startsWith("/desktop/") && v.canvas && !v.askedForPassword;
-    let vnc = await look();
+    let vnc = await vncLook();
     for (const t1 = Date.now(); !connected(vnc) && Date.now() - t1 < DESKTOP_WAIT;) {
       await page.waitForTimeout(1000);
-      vnc = await look();
+      vnc = await vncLook();
     }
     console.log(`      desktop page: ${JSON.stringify(vnc)}`);
-    if (connected(vnc)) pass("browser: /desktop/ connected to the bot's screen without a password prompt");
-    else fail("browser: /desktop/ did not connect");
+    if (connected(vnc)) pass("D18 desktop: /desktop/ connected to the bot's screen without a password prompt");
+    else fail("D18 desktop: /desktop/ did not connect");
 
     if (SSO) await hostedBoundaries(browser, context, page);
   } finally {
@@ -359,4 +342,4 @@ async function main() {
   }
 }
 
-main().then(() => process.exit(failed ? 1 : 0), (e) => { console.log(`FAIL  ui-check crashed: ${e.message}`); process.exit(1); });
+main().then(() => process.exit(failed ? 1 : 0), (e) => { console.log(`FAIL  D18 webapp: ui-check crashed: ${e.message}`); process.exit(1); });
