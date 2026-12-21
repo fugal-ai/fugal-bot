@@ -538,7 +538,8 @@ What it does not contain: the model API key or the per-bot gateway token
 Telegram token, the tunnel token (all environment only), the model proxy's
 usage counters, the proxy's TLS state, the sign-in token (kept outside the
 bot's home, `volume-init` makes it again), Hermes's own Webapp credential
-(`~/.hermes/webapp/session-token`, made again at start), the files moved to
+(`~/.hermes/webapp/session-token`, made again at start), `~/.hermes/.env` and
+`.op.env` (moved aside at the next start) and the files already moved to
 `~/.fugal-quarantine/`, browser and package caches, logs, and the VNC
 password.
 

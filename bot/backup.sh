@@ -136,10 +136,13 @@ WORK=$(mktemp -d "${BACKUP_TMPDIR:-${TMPDIR:-/tmp}}/fugal-bot-backup.XXXXXXXX") 
 # step below lists what to leave out inside it). These are tar member names,
 # matched from the start of the name; "*" also matches "/".
 # .fugal-quarantine holds files the bot moved aside because they held a
-# credential (render-config.py); webapp/session-token is Hermes's own browser
-# sign-in, made again at every start.
+# credential (render-config.py); ~/.hermes/.env and .op.env are such files
+# not yet moved (the next start moves them); webapp/session-token is Hermes's
+# own browser sign-in, made again at every start.
 cat > "$WORK/excludes" <<'EOF'
 ./.fugal-quarantine
+./.hermes/.env
+./.hermes/.op.env
 ./.hermes/webapp/session-token
 ./.cache
 ./.npm

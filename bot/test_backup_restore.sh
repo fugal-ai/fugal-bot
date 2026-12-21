@@ -100,6 +100,7 @@ echo "not a database" > "$D/.hermes/notes.db"
 mkdir -p "$D/.fugal-quarantine" "$D/.hermes/webapp"
 echo "TELEGRAM_BOT_TOKEN=quarantined-secret" > "$D/.fugal-quarantine/env-20261220T000000Z"
 echo "hermes-own-browser-credential" > "$D/.hermes/webapp/session-token"
+echo "GITHUB_TOKEN=written-by-the-webapp" > "$D/.hermes/.env"
 echo '{}' > "$D/.hermes/webapp/prefs.json"
 : > "$D/.hermes/empty.db"
 python3 -I - "$D/.hermes" <<'PY'
@@ -180,8 +181,8 @@ check "caches, logs, locks, runtime state and the VNC password are left out" \
   bash -c '! grep -q -E "^\./(\.cache|\.vnc|\.hermes/(cache/.|logs|telemetry|gateway\.lock|gateway\.pid|cron\.pid|processes\.json|gateway_state\.json|bws_cache\.json))" <<< "$1" ' _ "$(grep -v -E "^\./\.hermes/cache/(images|documents)(/|$)" <<< "$M")"
 check "cache/ keeps the user's media (images, documents) and nothing else" \
   bash -c 'grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0" && grep -q -x -F ./.hermes/cache/documents/report.pdf <<< "$0" && ! grep -q -E "cache/(browser|model_catalog|skipped\.db|tool-output)" <<< "$0"' "$M"
-check "credentials are left out: the quarantine folder and Hermes's own Webapp sign-in (other webapp/ files kept)" \
-  bash -c '! grep -q -E "^\./(\.fugal-quarantine|\.hermes/webapp/session-token)" <<< "$0" && grep -q -x -F ./.hermes/webapp/prefs.json <<< "$0"' "$M"
+check "credentials are left out: the quarantine folder, ~/.hermes/.env, Hermes's own Webapp sign-in (other webapp/ files kept)" \
+  bash -c '! grep -q -E "^\./(\.fugal-quarantine|\.hermes/\.env$|\.hermes/webapp/session-token)" <<< "$0" && grep -q -x -F ./.hermes/webapp/prefs.json <<< "$0"' "$M"
 check "what Hermes's own backup leaves out is left out (throwaway browser profiles, backups, checkpoints, models, installs)" \
   bash -c '! grep -q -E "^\./\.hermes/(browser-profiles|backups|checkpoints|models|installs)/" <<< "$0"' "$M"
 check "the bot's browser profile is in it as plain files: Cookies (locked while read), Login Data, Local Storage" \
