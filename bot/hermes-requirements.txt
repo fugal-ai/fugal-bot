@@ -1,0 +1,8 @@
+# Added to Hermes's venv by the Dockerfile (pip --require-hashes --no-deps, wheels only).
+# Versions and sha256 from Hermes v1.0.4's own uv.lock (extra "ddgs" = ddgs==9.16.0). ddgs needs
+# click, lxml and primp; click and lxml are already in the image's venv, so only primp is added.
+# Wheels for linux/amd64 (the only platform the bot image is built for) and Python 3.14.
+ddgs==9.16.0 \
+    --hash=sha256:175d9198c958a263f51a06a54368ba0b41294942c0cd29f4aa71be03dbcd5f4a
+primp==2.0.1 \
+    --hash=sha256:9a7be373adfded677a9092ae2743873d5c8a9573148d617a189d26715f7d8ea5
