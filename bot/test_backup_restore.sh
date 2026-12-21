@@ -127,6 +127,32 @@ check "the fixture: state.db has a live WAL beside it" test -s "$D/.hermes/state
 run_backup() { printf '%s\n' "$2" | BACKUP_DATA_DIR=$D bash "$HERE/backup.sh" "$1" 2> "$T/stderr"; }
 run_restore() { local dir=$1; shift; printf '%s\n' "$1" | BACKUP_DATA_DIR=$dir bash "$HERE/restore.sh" "${@:2}" 2> "$T/stderr"; }
 members() { dec "$1" "$T/m.tar.gz" && tar -tzf "$T/m.tar.gz"; }
+lock_db() {   # lock_db <path> <ready file>: hold an exclusive lock on a database, as Chromium does
+  python3 -I - "$1" "$2" <<'PY' & PIDS+=($!)
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("pragma locking_mode=exclusive"); c.execute("create table if not exists t (v)")
+c.execute("begin exclusive"); c.execute("insert into t values (1)")
+open(sys.argv[2], "w").close()
+time.sleep(120)
+PY
+  LOCKER=${PIDS[-1]}
+  for _ in $(seq 1 50); do [ -e "$2" ] && break; sleep 0.1; done
+}
+
+# The bot's Chromium profile (browser.user_data_dir): the user's logins. Its
+# Cookies database is held exclusively locked, as a running Chromium does.
+P=$D/.hermes/browser-profile
+mkdir -p "$P/Default/Cache" "$P/Default/Code Cache/js" "$P/Default/Local Storage/leveldb"
+python3 -I -c '
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("create table logins (origin text)")
+c.execute("insert into logins values (\"https://example.com\")"); c.commit()' "$P/Default/Login Data"
+echo ldb > "$P/Default/Local Storage/leveldb/000003.log"
+echo c > "$P/Default/Cache/data_0"; echo j > "$P/Default/Code Cache/js/x"
+ln -s "host-123" "$P/SingletonLock"; echo s > "$P/SingletonCookie"; echo 9222 > "$P/DevToolsActivePort"
+lock_db "$P/Default/Cookies" "$T/lock0"
+PROFILE_LOCKER=$LOCKER
 
 # --- hot backup ------------------------------------------------------------------
 out=$(run_backup hot "$STORE/hot.tar.age?X-Amz-Signature=secret-signature")
@@ -143,14 +169,21 @@ has() { grep -q -x -F -- "$1" <<< "$M"; }
 hasnt() { ! grep -q -E -- "$1" <<< "$M"; }
 check "the archive holds the manifest, the databases, the workspace" \
   bash -c 'for m in ./FUGAL-BOT-BACKUP.json ./.hermes/state.db ./.hermes/shared-state.db ./.hermes/plugin-data/p/response_store.db ./workspace/backup-canary.txt ./.hermes/config.yaml ./.hermes/notes.db ./.hermes/empty.db; do grep -q -x -F -- "$m" <<< "$0" || { echo "missing $m"; exit 1; }; done' "$M"
-check "each database is in it once, with no -wal/-shm beside it, and no staging name" \
-  bash -c '[ "$(grep -c -x -F ./.hermes/state.db <<< "$0")" = 1 ] && ! grep -q -E -- "-(wal|shm|journal)$|fugal-backup-staged" <<< "$0"' "$M"
+check "each copied database is in it once, with no -wal/-shm beside it, and no staging name" \
+  bash -c '[ "$(grep -c -x -F ./.hermes/state.db <<< "$0")" = 1 ] && ! grep -v "/browser-profile/" <<< "$0" | grep -q -E -- "-(wal|shm|journal)$|fugal-backup-staged"' "$M"
+# (A raw copy of Chromium's files keeps their -journal: SQLite needs it to recover such a copy.)
 check "caches, logs, locks, runtime state and the VNC password are left out" \
   bash -c '! grep -q -E "^\./(\.cache|\.vnc|\.hermes/(cache/.|logs|telemetry|gateway\.lock|gateway\.pid|cron\.pid|processes\.json|gateway_state\.json|bws_cache\.json))" <<< "$1" ' _ "$(grep -v -E "^\./\.hermes/cache/(images|documents)(/|$)" <<< "$M")"
 check "cache/ keeps the user's media (images, documents) and nothing else" \
   bash -c 'grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0" && grep -q -x -F ./.hermes/cache/documents/report.pdf <<< "$0" && ! grep -q -E "cache/(browser|model_catalog|skipped\.db|tool-output)" <<< "$0"' "$M"
-check "what Hermes's own backup leaves out is left out (browser profiles, backups, checkpoints, models, installs)" \
-  bash -c '! grep -q -E "^\./\.hermes/(bot-desktop/browser-profile|browser-profiles|backups|checkpoints|models|installs)/" <<< "$0"' "$M"
+check "what Hermes's own backup leaves out is left out (throwaway browser profiles, backups, checkpoints, models, installs)" \
+  bash -c '! grep -q -E "^\./\.hermes/(browser-profiles|backups|checkpoints|models|installs)/" <<< "$0"' "$M"
+check "the bot's browser profile is in it as plain files: Cookies (locked while read), Login Data, Local Storage" \
+  bash -c 'for m in Default/Cookies "Default/Login Data" "Default/Local Storage/leveldb/000003.log"; do grep -q -x -F -- "./.hermes/browser-profile/$m" <<< "$0" || { echo "missing $m"; exit 1; }; done' "$M"
+check "...without Chromium's caches and lock files (Cache, Code Cache, Singleton*, DevToolsActivePort)" \
+  bash -c '! grep -q -E "browser-profile/(Default/(Cache|Code Cache)/|Singleton|DevToolsActivePort)" <<< "$0"' "$M"
+check "the Bot Desktop's default profile is kept the same way" \
+  bash -c 'grep -q -x -F ./.hermes/bot-desktop/browser-profile/Default/Cookies <<< "$0" && ! grep -q "bot-desktop/browser-profile/Default/Cache/" <<< "$0"' "$M"
 check "a SQLite file not named .db is copied consistently too (projects.sqlite)" \
   bash -c '[ "$(grep -c -x -F ./.hermes/projects.sqlite <<< "$0")" = 1 ]' "$M"
 check "an OpenClaw archive older than 30 days is left out, a recent one kept" \
@@ -160,6 +193,7 @@ check "the manifest: format 2, kind hot, agent hermes ($manifest)" python3 -I -c
 import json, sys; m = json.loads(sys.argv[1])
 assert m["format"] == 2 and m["kind"] == "hot" and m["agent"] == "hermes" and "hermes" in m and m["created"].endswith("Z")' "$manifest"
 kill "$WRITER" 2>/dev/null; wait "$WRITER" 2>/dev/null
+kill "$PROFILE_LOCKER" 2>/dev/null; wait "$PROFILE_LOCKER" 2>/dev/null
 
 # --- restore into an empty directory ---------------------------------------------
 R=$T/restored; mkdir -p "$R"
@@ -184,6 +218,8 @@ for p in sys.argv[1:]:
     c = sqlite3.connect(p); assert c.execute("pragma integrity_check").fetchone()[0] == "ok"
     assert c.execute("select v from t").fetchone()[0] == "row"' "$R/.hermes/shared-state.db" "$R/.hermes/plugin-data/p/response_store.db"
 check "file modes are kept (state.db 0600)" test "$(stat -c %a "$R/.hermes/state.db")" = 600
+check "the browser logins came back (Login Data identical, Cookies there)" \
+  bash -c 'cmp -s "$0/Default/Login Data" "$1/.hermes/browser-profile/Default/Login Data" && [ -s "$1/.hermes/browser-profile/Default/Cookies" ]' "$P" "$R"
 check "the manifest is not unpacked into the home directory" test ! -e "$R/FUGAL-BOT-BACKUP.json"
 
 out=$(run_restore "$R" "$STORE/hot.tar.age" "$T/identity.txt")
@@ -218,18 +254,6 @@ check "--force replaced what was there" \
   bash -c '[ ! -e "$0/stray-file.txt" ] && [ "$(cat "$0/workspace/backup-canary.txt")" = "$1" ]' "$R" "$CANARY"
 
 # --- locked databases: a clean error, never a hang ----------------------------------
-lock_db() {   # lock_db <path> <ready file>: hold an exclusive lock on a database, as Chromium does
-  python3 -I - "$1" "$2" <<'PY' & PIDS+=($!)
-import sqlite3, sys, time
-c = sqlite3.connect(sys.argv[1], isolation_level=None)
-c.execute("pragma locking_mode=exclusive"); c.execute("create table if not exists t (v)")
-c.execute("begin exclusive"); c.execute("insert into t values (1)")
-open(sys.argv[2], "w").close()
-time.sleep(120)
-PY
-  LOCKER=${PIDS[-1]}
-  for _ in $(seq 1 50); do [ -e "$2" ] && break; sleep 0.1; done
-}
 mkdir -p "$D/.hermes/bot-desktop/browser-profile/Default"
 lock_db "$D/.hermes/bot-desktop/browser-profile/Default/heavy_ad_intervention_opt_out.db" "$T/lock1"
 t0=$(date +%s)

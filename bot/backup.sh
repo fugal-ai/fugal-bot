@@ -38,14 +38,17 @@
 # takes it (the migrator converts it at the next start).
 #
 # Left out (the lists are below): inside ~/.hermes, what Hermes's own backup
-# leaves out (H:hermes_cli/backup.py:85-160): browser profiles (Chromium holds
-# their databases locked; regenerable), backups/snapshots/checkpoints,
+# leaves out (H:hermes_cli/backup.py:85-160): throwaway browser profiles,
+# backups/snapshots/checkpoints,
 # downloaded runtimes (models, runtimes, node, installs, tools), dependency
 # trees and build caches, credential caches, and cache/ except the media sent
 # to or from the user and the citations ledger (images, audio, videos,
 # documents, screenshots, citations, generated); plus logs/, pending/,
 # telemetry/, lock files and this container's runtime state (gateway.pid,
-# cron.pid, processes.json, gateway_state.json). Outside it: ~/.cache, ~/.npm,
+# cron.pid, processes.json, gateway_state.json). The bot's own Chromium profile
+# (~/.hermes/browser-profile, the user's logins) is kept as plain files minus
+# Chromium's caches and lock files, as OpenClaw's backup kept its profile.
+# Outside ~/.hermes: ~/.cache, ~/.npm,
 # the VNC password, OpenClaw's caches, and an archived OpenClaw directory
 # (~/.openclaw-archive-YYYYMMDD) once it is more than 30 days old.
 # Never in a backup because they are not in the bot's home directory at all:
@@ -211,6 +214,22 @@ ROOT_DIRS = {"hermes-agent", "models", "runtimes", "node", ".disk_reserve", "ins
 ROOT_FILES = {"bws_cache.json", "bws_cache.enc.json", "op_cache.json", "photon-sidecar.json", ".disk_reserve"}
 # cache/ keeps only media sent to or from the user and the citations ledger.
 KEPT_CACHE = {"images", "audio", "videos", "documents", "screenshots", "citations", "generated"}
+# The bot's own Chromium profile: the user's logins (Cookies, Login Data) must
+# survive a backup and a room recreate, as they did on OpenClaw. browser-profile
+# is what L1 sets as browser.user_data_dir (every browser_exec session and the
+# Bot Desktop share it, H:browser/session_cloud.py:108-119); bot-desktop/...
+# is the desktop's default when that is unset (H:browser/desktop_profile.py:25-31).
+# Copied as plain files, never through SQLite's backup API: Chromium keeps its
+# databases exclusively locked, which is what made that hang. A cold backup
+# (browser stopped) is consistent; a hot one copies Chromium's files as they
+# are, as OpenClaw's backup did, and a file that cannot be read is skipped with
+# a warning. Only Chromium's caches and its runtime lock files are left out.
+KEPT_PROFILES = {"browser-profile", os.path.join("bot-desktop", "browser-profile")}
+CHROMIUM_CACHES = ["Cache", "Code Cache", "GPUCache", "GPUPersistentCache", "DawnWebGPUCache", "DawnGraphiteCache",
+                   "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "Service Worker/CacheStorage",
+                   "Service Worker/ScriptCache", "component_crx_cache", "extensions_crx_cache",
+                   "OptimizationGuideModelsManifest", "optimization_guide_model_store", "Safe Browsing", "Crashpad",
+                   "BrowserMetrics*", "Singleton*", "DevToolsActivePort", "lockfile"]
 # Runtime state of this container only (Hermes clears it in its own s6 boot,
 # which we do not use: H:hermes_cli/container_boot.py:44,352).
 NAMES = {".backup.lock", "gateway.pid", "cron.pid", "processes.json", "gateway_state.json", "gateway.lock"}
@@ -263,6 +282,12 @@ try:
         keep = []
         for d in sorted(dirnames):
             rel = os.path.normpath(os.path.join(sub, d))
+            if rel in KEPT_PROFILES:
+                base = pattern(os.path.join(".hermes", rel))
+                if base:   # plain files: not walked, so no database in it is opened
+                    for c in CHROMIUM_CACHES:
+                        excl.extend([f"{base}/{c}", f"{base}/*/{c}"])
+                continue
             if (d in ANY_DEPTH or (top and d in ROOT_DIRS) or rel == os.path.join("runtime", "provider-plugins")
                     or (in_cache and d not in KEPT_CACHE) or ".retired-wal-" in d or d.startswith(PREFIXES)):
                 leave_out(os.path.join(".hermes", rel))
@@ -324,6 +349,10 @@ if [ "${STATUS[0]}" -gt 1 ] || { [ "${STATUS[0]}" = 1 ] && [ "$KIND" = cold ]; }
 fi
 [ "${STATUS[1]}" = 0 ] || die "compressing the archive failed"
 [ "${STATUS[2]}" = 0 ] || die "age failed: $(tail -c 300 "$WORK/age.err" | tr '\n' ' ')"
+if [ "$KIND" = hot ] && [ -s "$WORK/tar.err" ]; then
+  # Files skipped or changed while read (a running browser's, say): logged, not fatal.
+  sed 's/^/backup: warning: /' "$WORK/tar.err" | tail -n 20 >&2 || true
+fi
 rm -rf "$WORK/stage"
 
 BYTES=$(stat -c %s "$WORK/backup.tar.age")

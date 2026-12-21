@@ -42,6 +42,13 @@ migrator; falls back to Debian's `python3`), `age`, `curl`, GNU `tar` >= 1.29
 backup.sh and restore.sh no longer use `node`. Optional env, defaults are fine and no `.env` key is
 needed: `BACKUP_DB_SECONDS` (120, per database copy), `BACKUP_PLAN_SECONDS` (1800, all copies).
 
+**Browser profile (interface L1 → L3):** the renderer must set
+`browser.user_data_dir: "/home/node/.hermes/browser-profile"` (one persistent profile that every
+`browser_exec` session and the Bot Desktop share, `H:browser/session_cloud.py:108-119`). Without it
+each session gets a throwaway profile under `.hermes/cache` and the user's logins never persist.
+backup.sh keeps that directory (and `.hermes/bot-desktop/browser-profile`, the desktop's default) as
+plain files minus Chromium's caches and lock files, like OpenClaw's backup did.
+
 **Stale runtime files at start (L1 entrypoint):** remove `$HERMES_HOME/gateway.pid`, `cron.pid`,
 `processes.json` and `gateway_state.json` before supervisord starts Hermes. Hermes clears them only
 in its own s6 boot (`H:hermes_cli/container_boot.py:44,352-355`), which we bypass; after a restore
@@ -121,8 +128,9 @@ it with `skill_view`.
    Hermes's own backup rules inside `~/.hermes` (browser profiles, backups, checkpoints, models,
    runtimes, installs, tools, telemetry, credential caches and runtime pid/state files left out),
    copies every SQLite file it keeps with a per-database time budget and a hard limit, and fails with
-   a JSON error rather than hang. Consequence: the Bot Desktop browser's logins are not in backups
-   (Hermes's choice too; `browser_exec` uses throwaway profiles anyway).
+   a JSON error rather than hang. The bot's own browser profile (`.hermes/browser-profile`, see the
+   interface above) is still backed up, as plain files and never through SQLite's API, so logins
+   survive a recreate (T6). Hot backups copy Chromium's files as they are, like OpenClaw's did.
 11. **Migrator crash safety:** changes to OpenClaw's files (moves, removals, the archive) happen only
    after the marker; a run cut short before it is re-run and writes the same Hermes files. A crash
    after the marker can leave some OpenClaw workspace files unmoved (harmless).
