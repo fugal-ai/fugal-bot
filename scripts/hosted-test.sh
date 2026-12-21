@@ -745,6 +745,10 @@ if [ "$UPGRADE" = run ]; then
     if [ -n "$PREV_BUNDLE" ]; then cp "$PREV_BUNDLE/$f" "$UP/app/$f"; else git -C "$REPO" show "$PREV_REF:$f" > "$UP/app/$f"; fi
   done
   git -C "$REPO" archive "$PREV_REF" scripts | tar -x -C "$UP/prev" || bad "cannot read scripts/ at $PREV_REF"
+  # Its overlay's "netns" holder is the official Caddy image, which gVisor (a Cathedral room) cannot
+  # unpack (file capability); it only sleeps, so the pinned Python image stands in.
+  sed -i 's|image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0|image: python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e|' \
+    "$UP/prev/scripts/hosted-test.compose.yaml"
   BRAIN_IMG_PREV="${BRAIN_IMG}-openclaw"
   docker build -q -t "$BRAIN_IMG_PREV" "$UP/prev/scripts/scripted-brain" >/dev/null || bad "the previous scripted model did not build"
   for img in "$BOT_IMAGE_PREV" "$PROXY_IMAGE_PREV"; do

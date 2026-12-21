@@ -12,7 +12,9 @@
 # "telegram", a stand-in Telegram Bot API (scripts/telegram-stub.py).
 services:
   netns:
-    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Only holds the shared network namespace (sleep). The pinned Python image, not the official Caddy
+    # one, whose file capability gVisor cannot unpack (Cathedral rooms; Step 4).
+    image: python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
     entrypoint: ["sleep", "infinity"]
     networks: [loopnet]
     ports:
