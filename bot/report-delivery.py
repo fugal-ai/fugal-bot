@@ -4,7 +4,7 @@ Run by start-hermes.sh as uid 1000 on Hermes's Python (-I), after render-config.
 Telegram settings are worked out, while the gateway is not running. Never stops a start: anything
 that goes wrong is one log line and exit 0.
 
-Where a report goes (DESIGN default, flagged for Jack in BOARD.md):
+Where a report goes (the release default):
   - Telegram connected (a bot token and at least one owner id): "telegram", the home channel,
     which start-hermes.sh sets to the owner's own chat (TELEGRAM_HOME_CHANNEL). The report arrives
     verbatim, with no model call.

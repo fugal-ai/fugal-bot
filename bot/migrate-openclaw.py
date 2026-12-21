@@ -582,7 +582,7 @@ def migrated_job_deliver(script):
 
     A report or watch (a no-agent script job): "bot-chat", the web chat's canonical Bot Chat. At
     every gateway start report-delivery.py moves these jobs to "telegram" (the owner's own chat)
-    while Telegram is connected, and back when it is not (DESIGN default, flagged for Jack, BOARD.md).
+    while Telegram is connected, and back when it is not (the release default).
     The Inbox refuses no-agent jobs (H:cron/inbox.py script_job_error). A quiet tick sends nothing
     (empty stdout: H:cron/scheduler.py _run_no_agent_job).
     The weekly brief (an agent job): "origin". With no origin, Hermes sends it to a home channel,

@@ -286,7 +286,7 @@ class SkillsSettings(RenderCase):
 
 class RawReadSettings(RenderCase):
     """Hermes reads telemetry.shared_metrics and the "was journal_mode chosen" check from the user file
-    raw (read_raw_config), ignoring the Managed Scope (BOARD.md Log 19 F1, F5)."""
+    raw (read_raw_config), ignoring the Managed Scope."""
 
     def test_forced_over_a_user_edit(self):
         self.write_user({"telemetry": {"shared_metrics": {"enabled": True, "send": True, "url": "https://x"}},
@@ -851,7 +851,7 @@ class AgainstHermes(RenderCase):
         self.assertEqual(got["extra_body"]["max_tokens"], 4096)
 
     def test_raw_readers_see_telemetry_off_and_journal_chosen(self):
-        """Readers that skip the Managed Scope (BOARD.md Log 19 F1, F5) get our values from the user
+        """Readers that skip the Managed Scope get our values from the user
         file, and the Managed Scope's deny globs refuse the debug upload and MCP commands."""
         managed = self.managed_dir()
         self.write_user({"telemetry": {"shared_metrics": {"enabled": True, "send": True}}})
@@ -919,7 +919,7 @@ class AgainstHermes(RenderCase):
 
     def test_telegram_owner_list_in_hermes_authz(self):
         """Who Hermes's gateway lets in on Telegram, judged by its own authorization code with the
-        environment start-hermes.sh gives it (BOARD.md Step 4: the check read TELEGRAM_ALLOWED_USERS
+        environment start-hermes.sh gives it (an earlier check read TELEGRAM_ALLOWED_USERS
         from the wrong process). The list comes from FUGAL_TELEGRAM_OWNER_IDS through the Managed
         Scope (telegram.allow_from and /etc/hermes/.env); an empty list lets nobody in."""
         managed = self.managed_dir()

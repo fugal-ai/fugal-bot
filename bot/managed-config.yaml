@@ -93,7 +93,7 @@ telegram:
   guest_mode: false
 
 # --- SQLite: Hermes sees the bind-mounted home as a cross-VM file system and gives up WAL anyway
-# (spike, BOARD.md Log 14); rollback journal explicitly, so a backup never meets a -wal file ---
+# (measured in a gVisor room); rollback journal explicitly, so a backup never meets a -wal file ---
 database:
   journal_mode: "delete"
 

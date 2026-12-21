@@ -2,7 +2,7 @@
 
 "Hermes Market" and "Connections" install and connect outside code; the proxy refuses what they
 do (proxy/entrypoint.sh), so in Fugal Bot they only show errors. One <style> block goes into the
-Webapp's index.html (Jack's J8). It is cosmetic: the proxy's 403s are what enforce.
+Webapp's index.html (an owner decision). It is cosmetic: the proxy's 403s are what enforce.
 
 The Webapp is the bundle the gateway serves on :9120, /opt/hermes/apps/desktop/dist-webapp
 (H:hermes_cli/webapp.py webapp_dist_dir, H:gateway/run_api.py), not hermes_cli/web_dist (that one

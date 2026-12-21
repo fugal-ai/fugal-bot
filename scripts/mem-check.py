@@ -12,7 +12,7 @@ a value it could not read is null.
 Exits 0 when limit, peak and oom_kill were read, oom_kill is 0 and the peak is
 under the limit; 1 when they were read and one of those is not so; 3 when the
 peak or the OOM count cannot be read (gVisor's cgroup v1 has neither file: Step
-4, BOARD.md Log 19). On 3 the caller must decide from other evidence
+4). On 3 the caller must decide from other evidence
 (scripts/mem-sample.sh: usage sampled through the suite, Docker's OOMKilled flag
 and restart count), never pass on nothing.
 """

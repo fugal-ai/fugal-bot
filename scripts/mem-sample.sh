@@ -2,8 +2,7 @@
 # TEST ONLY: the bot container's memory through a test suite, for the "D18 memory"
 # checks of scripts/smoke.sh and scripts/hosted-test.sh when the container's own
 # cgroup files cannot tell the peak or an OOM kill (gVisor's cgroup v1 in a
-# Cathedral room has no memory.max_usage_in_bytes and no oom_control: Step 4,
-# BOARD.md Log 19). Sourced; needs docker and python3 on the host.
+# Cathedral room has no memory.max_usage_in_bytes and no oom_control). Sourced; needs docker and python3 on the host.
 #
 #   mem_sample_start <samples file> <function printing the bot's container id>
 #       every 5 s: `docker stats` memory use, else memory.usage_in_bytes /
