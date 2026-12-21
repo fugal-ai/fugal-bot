@@ -76,10 +76,12 @@ done
 [ -d "$DATA" ] && [ -w "$DATA" ] || die "the data directory $DATA does not exist or is not writable"
 DATA=$(cd "$DATA" && pwd -P)
 
-# The bot's ports are the same in every layout; 18789 is OpenClaw's gateway
-# (a room halfway through the switch).
-if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:8642/health 2>/dev/null; then
-  die "the bot is running (its agent API answers on 127.0.0.1:8642): stop it before restoring"
+# The agent API is probed where it is bound (healthcheck.sh's rule); 18789 is
+# OpenClaw's gateway (a room halfway through the switch).
+API_HOST="${API_BIND:-127.0.0.1}"
+[ "${ENABLE_OPENAI_API:-}" = "false" ] && API_HOST=127.0.0.1
+if curl -q -s -o /dev/null --max-time 3 "http://$API_HOST:8642/health" 2>/dev/null; then
+  die "the bot is running (its agent API answers on $API_HOST:8642): stop it before restoring"
 fi
 if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:18789/healthz 2>/dev/null; then
   die "the bot is running (an OpenClaw gateway answers on 127.0.0.1:18789): stop it before restoring"

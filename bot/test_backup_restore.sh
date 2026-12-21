@@ -97,6 +97,10 @@ echo pip > "$D/.cache/pip/x"
 echo old > "$D/.openclaw-archive-20200101/state/x"
 echo new > "$D/.openclaw-archive-$(date -u +%Y%m%d)/state/x"
 echo "not a database" > "$D/.hermes/notes.db"
+mkdir -p "$D/.fugal-quarantine" "$D/.hermes/webapp"
+echo "TELEGRAM_BOT_TOKEN=quarantined-secret" > "$D/.fugal-quarantine/env-20261220T000000Z"
+echo "hermes-own-browser-credential" > "$D/.hermes/webapp/session-token"
+echo '{}' > "$D/.hermes/webapp/prefs.json"
 : > "$D/.hermes/empty.db"
 python3 -I - "$D/.hermes" <<'PY'
 import os, sqlite3, sys
@@ -176,6 +180,8 @@ check "caches, logs, locks, runtime state and the VNC password are left out" \
   bash -c '! grep -q -E "^\./(\.cache|\.vnc|\.hermes/(cache/.|logs|telemetry|gateway\.lock|gateway\.pid|cron\.pid|processes\.json|gateway_state\.json|bws_cache\.json))" <<< "$1" ' _ "$(grep -v -E "^\./\.hermes/cache/(images|documents)(/|$)" <<< "$M")"
 check "cache/ keeps the user's media (images, documents) and nothing else" \
   bash -c 'grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0" && grep -q -x -F ./.hermes/cache/documents/report.pdf <<< "$0" && ! grep -q -E "cache/(browser|model_catalog|skipped\.db|tool-output)" <<< "$0"' "$M"
+check "credentials are left out: the quarantine folder and Hermes's own Webapp sign-in (other webapp/ files kept)" \
+  bash -c '! grep -q -E "^\./(\.fugal-quarantine|\.hermes/webapp/session-token)" <<< "$0" && grep -q -x -F ./.hermes/webapp/prefs.json <<< "$0"' "$M"
 check "what Hermes's own backup leaves out is left out (throwaway browser profiles, backups, checkpoints, models, installs)" \
   bash -c '! grep -q -E "^\./\.hermes/(browser-profiles|backups|checkpoints|models|installs)/" <<< "$0"' "$M"
 check "the bot's browser profile is in it as plain files: Cookies (locked while read), Login Data, Local Storage" \
@@ -246,7 +252,7 @@ echo "      cold -> ${out:0:200}"
 check "cold backup of the stopped bot: ok, format 2" bash -c '[[ "$0" == "{\"ok\":true,\"kind\":\"cold\",\"format\":2,"* ]]' "$out"
 CM=$(members "$STORE_DIR/cold.tar.age")
 check "the cold archive holds the databases as they are (no staging), by the same rules" \
-  bash -c 'grep -q -x -F ./.hermes/state.db <<< "$0" && ! grep -q fugal-backup-staged <<< "$0" && ! grep -q -E "^\./\.hermes/(cache/browser|logs/|gateway\.pid|browser-profiles/)" <<< "$0" && grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0"' "$CM"
+  bash -c 'grep -q -x -F ./.hermes/state.db <<< "$0" && ! grep -q fugal-backup-staged <<< "$0" && ! grep -q -E "^\./\.hermes/(cache/browser|logs/|gateway\.pid|browser-profiles/)" <<< "$0" && grep -q -x -F ./.hermes/cache/images/photo.png <<< "$0" && ! grep -q -E "^\./(\.fugal-quarantine|\.hermes/webapp/session-token)" <<< "$0"' "$CM"
 echo stray > "$R/stray-file.txt"
 out=$(run_restore "$R" "$STORE/cold.tar.age" --force "$T/identity.txt")
 check "restore --force from the cold backup: ok, kind cold" bash -c '[[ "$0" == "{\"ok\":true,\"kind\":\"cold\","* ]]' "$out"

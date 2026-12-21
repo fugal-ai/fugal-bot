@@ -113,12 +113,15 @@ else
 fi
 [[ "$URL" =~ $url_re ]] && [ "${#URL}" -le 8192 ] || die "stdin must hold one presigned https:// PUT URL"
 
-# Whether the bot is running. The ports are the same in every layout
-# (loopback in the bot's container, or the one network namespace all services
-# share). 18789 is OpenClaw's gateway: a room halfway through the switch.
+# Whether the bot is running. The agent API is probed where it is bound
+# (healthcheck.sh's rule): API_BIND (the bot's own address in compose.yaml,
+# 127.0.0.1 in the Cathedral layout), or 127.0.0.1 when ENABLE_OPENAI_API=false.
+# 18789 is OpenClaw's gateway: a room halfway through the switch.
+API_HOST="${API_BIND:-127.0.0.1}"
+[ "${ENABLE_OPENAI_API:-}" = "false" ] && API_HOST=127.0.0.1
 bot_answers() {
-  if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:8642/health 2>/dev/null; then
-    echo "its agent API answers on 127.0.0.1:8642"; return 0
+  if curl -q -s -o /dev/null --max-time 3 "http://$API_HOST:8642/health" 2>/dev/null; then
+    echo "its agent API answers on $API_HOST:8642"; return 0
   fi
   if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:18789/healthz 2>/dev/null; then
     echo "an OpenClaw gateway answers on 127.0.0.1:18789"; return 0
@@ -132,7 +135,12 @@ WORK=$(mktemp -d "${BACKUP_TMPDIR:-${TMPDIR:-/tmp}}/fugal-bot-backup.XXXXXXXX") 
 # Caches and things that are made again at start, outside ~/.hermes (the plan
 # step below lists what to leave out inside it). These are tar member names,
 # matched from the start of the name; "*" also matches "/".
+# .fugal-quarantine holds files the bot moved aside because they held a
+# credential (render-config.py); webapp/session-token is Hermes's own browser
+# sign-in, made again at every start.
 cat > "$WORK/excludes" <<'EOF'
+./.fugal-quarantine
+./.hermes/webapp/session-token
 ./.cache
 ./.npm
 ./.vnc
