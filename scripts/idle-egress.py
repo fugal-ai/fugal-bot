@@ -5,7 +5,7 @@ Run in the bot container while nobody uses the bot, the script on stdin:
   docker compose exec -T bot python3 -I - <seconds> <allowed host or IP>... < scripts/idle-egress.py
 
 For <seconds> it reads the kernel's socket tables (/proc/net/tcp, tcp6, udp,
-udp6) once a second, keeps only the sockets that belong to the bot's own
+udp6) five times a second, keeps only the sockets that belong to the bot's own
 processes (their /proc/<pid>/fd links, "socket:[inode]"; in the host-network
 layout the tables also hold other services' sockets), and records every remote
 endpoint of an outgoing TCP connection (SYN_SENT or ESTABLISHED to a port the
@@ -18,8 +18,9 @@ Prints one JSON line {"seconds", "samples", "allowed", "listening", "seen",
 "unexpected", "measured"} and exits 1 if anything unexpected was seen, or if it
 could not measure: the bot's own listeners on 8642 and 9120 must be found among
 its sockets (an empty or unreadable table never passes). A sample misses connections that
-open and close within the same second; the window is long enough that a
-periodic call home (update check, catalogue fetch, telemetry) would show.
+open and close within 0.2 s (the spike's 5 s poll missed a short search request); the
+window is long enough that a periodic call home (update check, catalogue fetch,
+telemetry) would show.
 """
 
 import ipaddress
@@ -96,7 +97,7 @@ def main():
                 if rport:
                     seen.setdefault(f"udp {rip}:{rport}", 0)
                     seen[f"udp {rip}:{rport}"] += 1
-        time.sleep(1)
+        time.sleep(0.2)
 
     def expected(key):
         ip = key.split(" ", 1)[1].rsplit(":", 1)[0]
