@@ -22,7 +22,8 @@ import threading
 import time
 import unittest
 import urllib.parse
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 sys.dont_write_bytecode = True   # no __pycache__ beside the program
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -482,6 +483,82 @@ class SsoOff(GateCase):
         self.assertEqual(self.login(nxt="//evil.example")[1]["location"], "/")
         self.assertEqual(self.login(nxt="/\t/evil.example")[1]["location"], "/")
         self.assertEqual(self.login(nxt="/a?b=c")[1]["location"], "/a?b=c")
+
+
+class Burst(unittest.TestCase):
+    """More checks at once than the container may start threads (flake room: pids_limit 64, a
+    Webapp load of ~100 lazy chunks, each one a forward_auth connection). Thread creation that fails
+    past a cap stands in for the pids limit, as Python reports it: RuntimeError at Thread.start."""
+
+    CAP = 12
+
+    def burst(self, server_cls, n=60):
+        live = [0, 0]   # now, peak
+        lock = threading.Lock()
+
+        class Slow(BaseHTTPRequestHandler):
+            def do_GET(self):
+                with lock:
+                    live[0] += 1
+                    live[1] = max(live[1], live[0])
+                time.sleep(0.05)
+                with lock:
+                    live[0] -= 1
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = server_cls(("127.0.0.1", 0), Slow)
+        srv.daemon_threads = True
+        real_start = threading.Thread.start
+
+        def handlers():
+            return sum(1 for t in threading.enumerate()
+                       if getattr(getattr(t, "_target", None), "__self__", None) is srv)
+
+        def capped_start(t):
+            if getattr(getattr(t, "_target", None), "__self__", None) is srv and handlers() > self.CAP:
+                raise RuntimeError("can't start new thread")
+            return real_start(t)
+
+        results = []
+
+        def client():
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=20)
+            try:
+                c.request("GET", "/_gate/check")
+                results.append(c.getresponse().status)
+            except Exception as e:   # what the proxy saw: EOF, so it answered 502
+                results.append(type(e).__name__)
+            finally:
+                c.close()
+
+        with mock.patch.object(threading.Thread, "start", capped_start):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            clients = [threading.Thread(target=client) for _ in range(n)]
+            for t in clients:
+                real_start(t)
+            for t in clients:
+                t.join(30)
+            srv.shutdown()
+        srv.server_close()
+        return results, live[1]
+
+    def test_unbounded_threads_drop_connections_past_the_cap(self):
+        results, _ = self.burst(ThreadingHTTPServer)
+        self.assertEqual(len(results), 60)
+        self.assertTrue(any(r != 200 for r in results), results)
+
+    def test_the_gate_serves_every_connection_of_the_burst(self):
+        gate = load_gate("gate_burst", PW_ENV)
+        with mock.patch.object(gate.GateServer, "MAX_HANDLERS", self.CAP - 4):
+            results, peak = self.burst(gate.GateServer)
+        self.assertEqual(results, [200] * 60)
+        self.assertLessEqual(peak, self.CAP - 4)
+        self.assertLess(gate.GateServer.MAX_HANDLERS, 64 - 8)   # room under pids_limit 64 for the rest
 
 
 class Startup(unittest.TestCase):
