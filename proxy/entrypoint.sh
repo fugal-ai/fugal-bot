@@ -5,6 +5,12 @@
 #   PUBLIC_HOSTNAME empty -> plain HTTP (meant for 127.0.0.1 only).
 # Addresses are overridable for the all-host-network layout (compose.cathedral.yaml).
 set -eu
+# Idle upstream connections to Hermes (uvicorn: 5 s keep-alive) are dropped by the proxy first, so
+# a request is never sent on a connection Hermes is closing ("EOF" -> 502; Step 4 room: 1 in 900
+# under an HTTP/2 burst).
+HERMES_TRANSPORT="transport http {
+				keepalive 3s
+			}"
 LISTEN_PORT="${PROXY_LISTEN_PORT:-8443}"
 LISTEN_HOST="${PROXY_LISTEN_HOST:-}"
 HEALTH_PORT="${PROXY_HEALTH_PORT:-8081}"
@@ -84,6 +90,7 @@ else
 				header_up -X-Hermes-Session-Token
 				header_up -Origin
 				${AGENT_HEADERS}
+				${HERMES_TRANSPORT}
 			}
 		}"
 fi
@@ -271,6 +278,7 @@ ${SITE} {
 				header_up -Authorization
 				header_up -X-Hermes-Session-Token
 				${AGENT_HEADERS}
+				${HERMES_TRANSPORT}
 			}
 		}
 		# Everything else: the agent's Webapp (web chat), websockets included.
@@ -278,6 +286,7 @@ ${SITE} {
 			header_up Host "${UI_HOST}"
 			${WEBAPP_AUTH}
 			${AGENT_HEADERS}
+			${HERMES_TRANSPORT}
 		}
 	}
 }
