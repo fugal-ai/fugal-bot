@@ -60,6 +60,10 @@ another managed folder: that is why it counts as layer A, not B.
 | Agents scheduling more agents from a schedule | `cron.allow_agent_scheduling: false` | Stops a scheduled run from creating more schedules unattended |
 | Commands that would widen the agent's powers | `approvals.deny` globs: skill and plugin installs, `hermes update`, `hermes setup`, `hermes config set`, Managed Scope overrides, pip or uv into Hermes's environment | Blocked in every approval mode, also with approvals off; a speed bump (layer A) |
 | The Webapp's install, update and setup buttons | The proxy answers 403 on the Webapp routes that install or update code (skill hub, plugin and connector catalogs, Hermes's updater, local model runtimes and downloads, tool and memory-provider installers) and on its messaging setup pages, which write credentials into `~/.hermes/.env` | No setting of ours refuses all of them inside Hermes; the bot runs only the code in its image, and its credentials come from the controller (layer A) |
+| The Webapp's settings that save keys | The proxy answers 403 on writes (PUT, POST, PATCH, DELETE) to the settings that save into `~/.hermes/.env` or `auth.json`: API keys, a tool set's keys, a memory provider's settings, custom model endpoints, the gateway's backend move, the credential pool. Reading them stays open, so the pages render | Both files are moved aside at the next start (below), so a key saved there would vanish after a restart; the bot's keys come only from the controller (layer A) |
+| MCP servers added from the Webapp | 403 on every write to the Webapp's MCP routes (add, edit, test, sign in, remove) | An MCP server's command can fetch and run outside code (`npx`, `uvx`). A reviewed list of connectors, added by config, is the planned replacement (`NEXT.md`) (layer A) |
+| Cloud machines, DM pairing, imports | 403 for every method on the Webapp's Nous cloud routes, its DM pairing routes, and its backup and profile imports | The bot uses no Nous cloud; DM pairing is off; an import would replace config, memory and keys outside the controller's restore (layer A) |
+| Two sidebar entries | One style rule built into the image hides "Hermes Market" and "Connections" in the Webapp's sidebar | Cosmetic: their actions are refused anyway, so the entries would only show errors. The 403s above are what enforce |
 | Toolsets that cannot work here | `agent.disabled_toolsets: [computer_use, tts, image_gen, video_gen, kanban, connections]` | Fewer tools offered, fewer prompt tokens on every call |
 <!-- H:approval/floors.py:1-8, :30-37 (deny globs run before mode off / yolo) -->
 <!-- H:hermes_cli/config_defaults.py:1733 (allow_lazy_installs), :2353 (lsp install_strategy), :2629 (nous.guest), :2261 (profile_build), :1697 (adopt_external_logins), :2456 (bot_desktop.auto_start) -->
@@ -516,6 +520,10 @@ namespace the agent shares.
   agent does in its browser.
 - **The Telegram token is still in the agent container** (its environment),
   readable by the agent. Only the model key has been moved out.
+- **MCP servers can still be set in the config file.** The proxy closes the
+  Webapp's MCP pages, but the Webapp's general settings save and the agent's
+  own shell can still write `mcp_servers` into `~/.hermes/config.yaml`; no
+  Managed Scope lock covers it yet.
 
 ## 4. Backups: what one contains, who holds the key
 
