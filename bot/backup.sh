@@ -348,7 +348,9 @@ fi
 set +e
 # Exclusion matches the names as read, before --transform: the live databases
 # are left out, their copies (under $STAGED) go in under the same names.
-tar -cf - --anchored --wildcards --wildcards-match-slash --exclude-from="$WORK/excludes" \
+# Sockets (Hermes's gateway.sock and loop-tick sockets) are runtime-only: tar skips them anyway,
+# and with no-file-ignored it does so without a warning on every hot backup (Step 4 room).
+tar -cf - --anchored --wildcards --wildcards-match-slash --warning=no-file-ignored --exclude-from="$WORK/excludes" \
     "${TAR_LIVE[@]}" "${TRANSFORM[@]}" "${MEMBERS[@]}" 2> "$WORK/tar.err" \
   | gzip -6 \
   | age "${RECIPIENTS[@]}" -o "$WORK/backup.tar.age" 2> "$WORK/age.err"

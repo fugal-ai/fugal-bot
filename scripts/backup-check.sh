@@ -78,8 +78,12 @@ PY
 )
 check "the restored Hermes databases pass SQLite's integrity check ($integrity)" \
   bash -c '[[ "$0" =~ ^[1-9][0-9]*\ databases,\ 0\ damaged$ ]]' "$integrity"
-check "caches, logs and the VNC password were not carried over" \
-  bash -c '[ ! -e "$0/.cache" ] && [ ! -e "$0/.vnc" ] && [ ! -e "$0/.hermes/logs" ] && [ ! -e "$0/.hermes/cache" ] && [ ! -e "$0/FUGAL-BOT-BACKUP.json" ]' "$DATA"
+# ~/.hermes/cache/ keeps only the media sent to or from the user and the citations ledger
+# (bot/backup.sh KEPT_CACHE); anything else under it is a cache that must not come back.
+stray_cache=$(find "$DATA/.hermes/cache" -mindepth 1 -maxdepth 1 2>/dev/null |
+  grep -v -E '/(images|audio|videos|documents|screenshots|citations|generated)$' | sed "s|^$DATA/||" | head -5 | tr '\n' ' ')
+check "caches, logs and the VNC password were not carried over (other cache entries: ${stray_cache:-none})" \
+  bash -c '[ ! -e "$0/.cache" ] && [ ! -e "$0/.vnc" ] && [ ! -e "$0/.hermes/logs" ] && [ -z "$1" ] && [ ! -e "$0/FUGAL-BOT-BACKUP.json" ]' "$DATA" "$stray_cache"
 check "every restored file belongs to the bot's user" \
   test -z "$(find "$DATA" ! -uid "$(id -u)" -print -quit)"
 
