@@ -407,8 +407,9 @@ SEED_LOG=$(seedlog); SEED_SUMS0=$(seedfiles)
 echo "entrypoint: $SEED_LOG"
 check "new data directory: SOUL.md, USER.md, AGENTS.md and BOOTSTRAP.md were seeded" \
   bash -c 'for f in SOUL.md USER.md AGENTS.md BOOTSTRAP.md; do grep -q -E "(^|[ ,])$f=written" <<< "$0" || exit 1; done' "$SEED_LOG"
-check "D18 health: the agent API and the Webapp answer inside the bot (127.0.0.1:8642/health, :9120)" \
-  bash -c '[[ "$0" == *ok* ]] && [[ "$1" =~ ^(200|401)$ ]]' \
+# /api/status is a public path of the Webapp (H:hermes_cli/dashboard_auth/public_paths.py:15): 200, no token.
+check "D18 health: api_server /health says \"status\": \"ok\", the Webapp's /api/status answers 200 (127.0.0.1:8642, :9120)" \
+  bash -c '[[ "$0" == *"\"status\": \"ok\""* || "$0" == *"\"status\":\"ok\""* ]] && [ "$1" = 200 ]' \
   "$(bot_sh 'curl -fsS -m 5 http://127.0.0.1:8642/health' 2>&1)" "$(bot_sh 'curl -s -o /dev/null -w "%{http_code}" -m 5 http://127.0.0.1:9120/api/status' 2>&1)"
 layout=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" hermes-auth home proxy modelproxy 2>&1' | tr '\n' ' ')
 check "DATA_DIR layout: $layout" test "$layout" = "hermes-auth 1000:1000 700 home 1000:1000 700 proxy 1001:1001 700 modelproxy 1002:1002 700 "
@@ -510,12 +511,12 @@ EDGE_CADDYFILE=$(cat scripts/sso-edge.Caddyfile) SSO_UPSTREAM="netns:$PORT" \
 docker build -q -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
 uiout=$(ACCESS_PASSWORD="$GATE_PW" GATE_BOT_ID="$BOT_ID" UI_BASE="http://netns:$PORT" UI_SSO=1 UI_SSO_SITE="$SITE" UI_SSO_BOT="$BOT_URL" \
   UI_SSO_SIBLING=https://other.fugal.test:8443 UI_SSO_STRANGER=https://evil.test:8443 \
-  UI_MESSAGE="Hello! Please reply with one short sentence." \
+  UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="Hello from the scripted test model." \
   timeout 600 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
-  -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE \
+  -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE -e UI_EXPECT \
   --entrypoint node "$UI_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
 pf "$uiout"
-check "the browser checks ran to the end" bash -c '[[ "$0" == *"GATE_LOGIN_URL"* ]]' "$uiout"
+check "the browser checks ran to the end" bash -c '[[ "$0" == *"D18 desktop: "* && "$0" == *"GATE_LOGIN_URL"* ]]' "$uiout"
 docker rm -f "$EDGE" >/dev/null 2>&1
 check "after all those conversations the four starter files are exactly as seeded" test -n "$SEED_SUMS0" -a "$(seedfiles)" = "$SEED_SUMS0"
 check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only, J4)" \
@@ -638,12 +639,12 @@ FC_NAME=$NAME FC_EMOJI=$EMOJI FC_WALLET=$WALLET FC_TAOQ_MODE=$TAOQ_MODE first_co
 # Memory (cgroup v2: the peak and any OOM kills inside the container), agent
 # restarts (supervisord's program "hermes"), and errors in Hermes's own logs.
 step "D18 memory: the bot's container after the conversations: memory, agent restarts, errors"
-dc exec -T bot sh -c 'for f in memory.max memory.peak; do printf "%s: " $f; cat /sys/fs/cgroup/$f 2>/dev/null || echo "?"; done; grep -E "^(oom|oom_kill) " /sys/fs/cgroup/memory.events 2>/dev/null' 2>&1 | sed 's/^/    /'
-oomk=$(dc exec -T bot sh -c 'sed -n "s/^oom_kill //p" /sys/fs/cgroup/memory.events 2>/dev/null' 2>/dev/null | tr -dc 0-9)
+mem=$(dc exec -T bot python3 -I - < "$REPO/scripts/mem-check.py" 2>&1); mrc=$?
+echo "    cgroup: $mem"
 hm_starts=$(dc logs bot 2>&1 | grep -a -c "spawned: 'hermes'")
 dc logs bot 2>&1 | grep -a -E "exited: hermes|Killed|out of memory|MemoryError|Traceback|FATAL" | tail -12 | cut -c1-300 | sed 's/^/    /'
 bot_sh "grep -a -h -i -E 'memoryerror|traceback|fatal' $HH/logs/*.log 2>/dev/null | tail -12 | cut -c1-300" 2>&1 | sed 's/^/    log: /'
-check "D18 memory: no process in the bot's container was killed for memory (oom_kill ${oomk:-?})" test "${oomk:-0}" = 0
+check "D18 memory: cgroup read (v2 or v1), no process killed for memory, the peak under the limit ($mem)" test "$mrc" = 0
 check "D18 memory: the agent was started once in this container (no crash and restart: $hm_starts)" test "$hm_starts" = 1
 
 # ---- a schedule asked for on Telegram ----------------------------------------------
@@ -675,13 +676,22 @@ check "the Telegram channel polls the stand-in Bot API ($calls)" bash -c '[[ "$0
 ASK_TG="Watch the SN70 champion for me"
 asked() { brain_log | grep -a -c 'champion-watch step='; }   # the scripted model's turns on this request
 a0=$(asked)
-tg -X POST --data-binary "$ASK_TG" "$TG/test/message?from=$TG_OTHER" >/dev/null
-sleep 25
+sid=$(tg -X POST --data-binary "$ASK_TG" "$TG/test/message?from=$TG_OTHER" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["update_id"])' 2>/dev/null)
+# Measured only once the bot has fetched that update: its next getUpdates asks for
+# an offset past it. Then a little time for anything it would do with it.
+got=
+for _ in $(seq 1 60); do
+  off=$(tg "$TG/test/offset" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["offset"])' 2>/dev/null)
+  [ -n "$sid" ] && [ "${off:-0}" -gt "$sid" ] && { got=1; break; }
+  sleep 2
+done
+check "the stranger's message reached the bot (it polled past update ${sid:-?}: offset ${off:-?})" test "$got" = 1
+sleep 20
 a1=$(asked)
 check "a Telegram user not on the allowlist reaches no model ($((a1 - a0)) model calls on the request) and makes no job" \
-  bash -c '[ "$0" = 0 ] && ! grep -q "\"name\":\"Champion watch\"" <<< "$1"' "$((a1 - a0))" "$(fc_job)"
+  bash -c '[ "$2" = 1 ] && [ "$0" = 0 ] && ! grep -q "\"name\":\"Champion watch\"" <<< "$1"' "$((a1 - a0))" "$(fc_job)" "$got"
 other_sent=$(python3 -I -c 'import json,sys; print(sum(1 for m in json.loads(sys.argv[1] or "[]") if m.get("chat_id") == int(sys.argv[2])))' "$(tg "$TG/test/sent")" "$TG_OTHER" 2>/dev/null)
-check "... and is sent nothing at all: no pairing code, no reply (${other_sent:-?} messages to that chat)" test "${other_sent:-1}" = 0
+check "... and is sent nothing at all: no pairing code, no reply (${other_sent:-?} messages to that chat)" test "$got" = 1 -a "${other_sent:-1}" = 0
 tg -X POST --data-binary "$ASK_TG" "$TG/test/message?from=$TG_OWNER" >/dev/null
 sent=
 for _ in $(seq 1 90); do
@@ -817,8 +827,15 @@ except Exception: print("")' "$mjob")
     bash -c 'python3 -I -c "import json,sys; j=json.loads(sys.argv[1]); s=j.get(\"schedule\") or {}; sys.exit(0 if s.get(\"expr\")==\"0 8 * * *\" and j.get(\"no_agent\") is True else 1)" "$0" && [[ "$1" == *taoq-job* ]]' \
     "${mjob:-null}" "$(bot_sh "cat $HH/scripts/$mscript" 2>/dev/null)"
   chats=$(bot_sh 'grep -rl "HERON-55" /home/node/workspace/old-chats 2>/dev/null | head -1' 2>&1)
-  check "D18 upgrade-from-openclaw: old chats exported to workspace/old-chats (${chats:-none}), or the marker says they were skipped (J2)" \
-    bash -c '[ -n "$0" ] || grep -q -i "skip" <<< "$1"' "$chats" "$marker"
+  # J2: exported (old-chats/ holds the old conversation and the marker counts the files),
+  # or skipped (no old-chats/ and the marker's old_chats.skipped gives the reason). Nothing else passes.
+  j2=$(python3 -I -c 'import json,sys
+m = json.loads(sys.argv[1]).get("old_chats") if sys.argv[1].lstrip().startswith("{") else None
+exported = bool(sys.argv[2]); dir_there = sys.argv[3] == "yes"
+if exported and isinstance(m, dict) and isinstance(m.get("exported"), int) and m["exported"] >= 1: print("exported")
+elif not exported and not dir_there and isinstance(m, dict) and isinstance(m.get("skipped"), str) and m["skipped"].strip(): print("skipped")
+else: print("neither: " + json.dumps(m)[:200])' "$marker" "$chats" "$(bot_sh 'test -d /home/node/workspace/old-chats && echo yes || echo no')" 2>&1)
+  check "D18 upgrade-from-openclaw: old chats as J2 says: $j2" bash -c '[ "$0" = exported ] || [ "$0" = skipped ]' "$j2"
   check "D18 upgrade-from-openclaw: ~/.openclaw was moved aside to ~/.openclaw-archive-*" \
     bot_sh 'test ! -e /home/node/.openclaw && ls -d /home/node/.openclaw-archive-* >/dev/null 2>&1'
   check "D18 upgrade-from-openclaw: AGENTS.md is the Hermes one (names cronjob_manage)" bot_sh 'grep -q cronjob_manage /home/node/workspace/AGENTS.md'

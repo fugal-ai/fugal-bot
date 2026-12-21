@@ -18,6 +18,8 @@ and, for the test (never part of the Bot API):
   POST /test/message?from=<user id>   queue a private message with that body as text
   GET  /test/sent                     every recorded outgoing call: [{method, chat_id, text}]
   GET  /test/calls                    how often each Bot API method was called
+  GET  /test/offset                   the highest getUpdates offset asked for so far: an
+                                      update below it has been received by the bot
 
 Python stdlib only. usage: telegram-stub.py <host> <port>
 """
@@ -38,6 +40,7 @@ sent: list = []
 calls: dict = {}
 next_update = [1000]
 next_message = [1]
+max_offset = [0]
 
 GET_ANSWERS = {
     "getWebhookInfo": {"url": "", "has_custom_certificate": False, "pending_update_count": 0},
@@ -113,6 +116,9 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/test/calls":
             with lock:
                 return self._json(calls)
+        if url.path == "/test/offset":
+            with lock:
+                return self._json({"offset": max_offset[0]})
         parts = url.path.split("/")
         if len(parts) != 3 or not parts[1].startswith("bot"):
             return self._json({"ok": False, "error_code": 404, "description": "Not Found"}, 404)
@@ -124,6 +130,8 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": True, "result": BOT})
         if method == "getUpdates":
             offset = int(fields.get("offset") or 0)
+            with lock:
+                max_offset[0] = max(max_offset[0], offset)
             wait = min(float(fields.get("timeout") or 0), 2.0)
             deadline = time.time() + wait
             with lock:

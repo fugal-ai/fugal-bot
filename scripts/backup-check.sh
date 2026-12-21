@@ -57,6 +57,9 @@ check "the file written before the backup is back, unchanged ($(cat "$DATA/works
   test "$(cat "$DATA/workspace/backup-canary.txt" 2>/dev/null)" = "$CANARY"
 check "Hermes's config and the workspace files are back" \
   test -s "$DATA/.hermes/config.yaml" -a -s "$DATA/workspace/AGENTS.md"
+# Before anything opens them: no -wal or -shm next to a restored database.
+check "no -wal or -shm file was carried over (each database was copied whole)" \
+  test -z "$(find "$DATA/.hermes" -name '*.db-wal' -size +0 -o -name '*.db-shm' 2>/dev/null | head -1)"
 # Hermes's SQLite databases (state.db, shared-state.db, response_store.db, ...):
 # the hot backup copies them with sqlite3's backup API (DESIGN §6.3).
 integrity=$(python3 -I - "$DATA/.hermes" <<'PY' 2>/dev/null
@@ -65,7 +68,7 @@ found = [p for p in pathlib.Path(sys.argv[1]).rglob("*.db") if "cache" not in p.
 bad = 0
 for p in found:
     try:
-        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{p}?mode=ro&immutable=1", uri=True)   # immutable: writes no -shm
         bad += con.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
         con.close()
     except sqlite3.Error:
@@ -75,8 +78,6 @@ PY
 )
 check "the restored Hermes databases pass SQLite's integrity check ($integrity)" \
   bash -c '[[ "$0" =~ ^[1-9][0-9]*\ databases,\ 0\ damaged$ ]]' "$integrity"
-check "no -wal or -shm file was carried over (each database was copied whole)" \
-  test -z "$(find "$DATA/.hermes" -name '*.db-wal' -size +0 -o -name '*.db-shm' 2>/dev/null | head -1)"
 check "caches, logs and the VNC password were not carried over" \
   bash -c '[ ! -e "$0/.cache" ] && [ ! -e "$0/.vnc" ] && [ ! -e "$0/.hermes/logs" ] && [ ! -e "$0/.hermes/cache" ] && [ ! -e "$0/FUGAL-BOT-BACKUP.json" ]' "$DATA"
 check "every restored file belongs to the bot's user" \

@@ -217,8 +217,9 @@ check "D18 health: bot and proxy healthy" wait_healthy
 # The agent API and the Webapp on the address compose gives them (API_BIND / WEBAPP_BIND, DESIGN §3).
 health=$(bot_sh 'curl -fsS -m 5 "http://${API_BIND:-127.0.0.1}:8642/health"; echo; curl -s -o /dev/null -w "%{http_code}" -m 5 "http://${WEBAPP_BIND:-127.0.0.1}:9120/api/status"' 2>&1)
 echo "inside the bot: $health"
-check "D18 health: api_server /health answers ok, the Webapp answers on 9120" \
-  bash -c '[[ "$0" == *"\"status\": \"ok\""* || "$0" == *"\"status\":\"ok\""* ]] && [[ "$0" =~ (200|401)$ ]]' "$health"
+# /api/status is a public path of the Webapp (H:hermes_cli/dashboard_auth/public_paths.py:15): 200, no token.
+check "D18 health: api_server /health says \"status\": \"ok\", the Webapp's /api/status answers 200" \
+  bash -c '[[ "$0" == *"\"status\": \"ok\""* || "$0" == *"\"status\":\"ok\""* ]] && [[ "$0" =~ 200$ ]]' "$health"
 ver=$(bot_sh 'hermes --version 2>&1 | head -1')
 check "Hermes is the pinned release: $ver" bash -c '[[ "$0" == *1.0.4* ]]' "$ver"
 whoami=$(bot_sh 'id -u; id -g' | tr '\n' ' ')
@@ -330,16 +331,26 @@ step "real browser: the Webapp, a message round trip, stale cookies, /desktop/ (
 # A throwaway container (the bot image plus playwright-core, scripts/ui-runner)
 # acts as the user's browser on the stack's network. The password is passed by
 # name (-e ACCESS_PASSWORD), never on a command line.
-UI_NET=${SMOKE_UI_NETWORK:-${PROJECT}_front}
-UI_BASE=${SMOKE_UI_BASE:-http://proxy:8443}
+# In the host-network layout (compose.cathedral.yaml) the proxy is on the host's
+# loopback, so the browser joins the host's network.
+if [ "$ONE_NETNS" = 1 ]; then
+  UI_NET=${SMOKE_UI_NETWORK:-host}; UI_BASE=${SMOKE_UI_BASE:-http://127.0.0.1:$PORT}
+else
+  UI_NET=${SMOKE_UI_NETWORK:-${PROJECT}_front}; UI_BASE=${SMOKE_UI_BASE:-http://proxy:8443}
+fi
+# The reply the page must show: the scripted model's fixed answer (any bubble, an
+# error included, would otherwise pass). A configured model's words are unknown.
+UI_EXPECT=; [ "$BRAIN" = scripted ] && UI_EXPECT="Hello from the scripted test model."
 BOT_IMG=$(envval BOT_IMAGE); BOT_IMG=${BOT_IMG:-fugal-bot-bot:stage0}   # same default as compose.yaml
 UI_IMG=${UI_IMAGE:-fugal-bot-ui-runner:test}
 docker build -q -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
-uiout=$(ACCESS_PASSWORD="$PW" UI_BASE="$UI_BASE" UI_MESSAGE="Hello! Please reply with one short sentence." \
+uiout=$(ACCESS_PASSWORD="$PW" UI_BASE="$UI_BASE" UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="$UI_EXPECT" \
   timeout 600 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
-  -e ACCESS_PASSWORD -e UI_BASE -e UI_MESSAGE --entrypoint node "$UI_IMG" --input-type=module - \
+  -e ACCESS_PASSWORD -e UI_BASE -e UI_MESSAGE -e UI_EXPECT --entrypoint node "$UI_IMG" --input-type=module - \
   < scripts/ui-check.mjs 2>&1)
 pf "$uiout"
+check "D18 webapp: the browser checks ran to the end (ui-check printed its last check)" \
+  bash -c '[[ "$0" == *"D18 desktop: "* ]]' "$uiout"
 
 # ---- identity, first-run files, model extras ----------------------------------
 if [ "$SEED_TEST" = 1 ]; then
@@ -589,6 +600,11 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
   check "a same-site request that is not a navigation is refused (got $code)" test "$code" = 403
 
   step "hosted mode, real browser: the bot in a frame on the site's page, over HTTPS (one model request)"
+  if [ "$UI_NET" = host ]; then
+  # The stand-in site needs its own host names (network aliases), which the
+  # host network cannot give: this part cannot be measured here.
+  bad "hosted mode, real browser: NOT RUN on the host network (scripts/hosted-test.sh covers it; or set SMOKE_UI_NETWORK to a bridge network)"
+  else
   # The stand-in for the site and for what ends TLS in front of the bot.
   SSO_EDGE="${PROJECT}-sso-edge"
   PROXY_IMG=$(envval PROXY_IMAGE); PROXY_IMG=${PROXY_IMG:-fugal-bot-proxy:stage0}   # same default as compose.yaml
@@ -600,9 +616,9 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
     --entrypoint /bin/sh "$PROXY_IMG" -c 'printf "%s\n" "$EDGE_CADDYFILE" > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile' >/dev/null
   uiout=$(ACCESS_PASSWORD="$SSO_PW" GATE_BOT_ID="$SSO_BOT" UI_BASE="$UI_BASE" UI_SSO=1 UI_SSO_SITE="$SSO_SITE" UI_SSO_BOT="$SSO_BOT_URL" \
     UI_SSO_SIBLING=https://other.fugal.test:8443 UI_SSO_STRANGER=https://evil.test:8443 \
-    UI_MESSAGE="Hello! Please reply with one short sentence." \
+    UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="$UI_EXPECT" \
     timeout 480 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
-    -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE \
+    -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE -e UI_EXPECT \
     --entrypoint node "$UI_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
   echo "$uiout" | grep -v "^PASS\|^FAIL"
   while IFS= read -r line; do
@@ -610,6 +626,7 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
   done <<< "$uiout"
   check "the browser checks ran to the end" bash -c '[[ "$0" == *"GATE_LOGIN_URL"* ]]' "$uiout"
   docker rm -f "$SSO_EDGE" >/dev/null 2>&1
+  fi
 
   step "hosted mode: sign-out, then back to the password gate"
   code=$(curl -s -o /dev/null -D "$SSO_TMP/h" -w '%{http_code}' -b "$JAR" -c "$JAR" -X POST -H "Origin: $SSO_SITE" "$BASE/_gate/logout")
@@ -633,8 +650,9 @@ else
   bot_id=$("${DC[@]}" ps -q bot)
   check "control: this check does find the key where it lives (the model proxy's environment)" \
     test "$("${DC[@]}" exec -T modelproxy cat /proc/1/environ | sees_key)" = yes
-  holder=$("${DC[@]}" exec -T bot printenv MODEL_API_KEY)
-  check "the agent's MODEL_API_KEY is the placeholder ($holder)" test "$holder" = held-by-modelproxy
+  # Only match / no match is reported: never a value that could be the key.
+  holder=$("${DC[@]}" exec -T bot sh -c '[ "$MODEL_API_KEY" = held-by-modelproxy ] && echo placeholder || echo other')
+  check "the agent's MODEL_API_KEY is the placeholder held-by-modelproxy ($holder)" test "$holder" = placeholder
   check "not in the agent container's environment" test "$("${DC[@]}" exec -T bot env | sees_key)" = no
   check "not in any process environment or command line there (/proc)" \
     test "$("${DC[@]}" exec -T bot sh -c 'cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null' | sees_key)" = no
@@ -771,10 +789,9 @@ fi
 # --------------------------------------------------------------------------------
 
 step "D18 memory: the bot's container stayed under BOT_MEM_LIMIT"
-memline=$(bot_sh 'for f in memory.max memory.peak; do printf "%s=" $f; cat /sys/fs/cgroup/$f 2>/dev/null || echo "?"; done; sed -n "s/^oom_kill /oom_kill=/p" /sys/fs/cgroup/memory.events 2>/dev/null' | tr '\n' ' ')
-echo "cgroup: $memline"
-oomk=$(grep -o 'oom_kill=[0-9]*' <<< "$memline" | cut -d= -f2)
-check "D18 memory: no process in the bot's container was killed for memory (oom_kill ${oomk:-?})" test "${oomk:-0}" = 0
+mem=$("${DC[@]}" exec -T bot python3 -I - < scripts/mem-check.py 2>&1); rc=$?
+echo "cgroup: $mem"
+check "D18 memory: cgroup read (v2 or v1), no process killed for memory, the peak under the limit ($mem)" test "$rc" = 0
 starts=$("${DC[@]}" logs bot 2>&1 | grep -a -c "spawned: 'hermes'")
 check "D18 memory: the agent was started once since the restart (no crash and restart: $starts)" test "$starts" = 1
 
