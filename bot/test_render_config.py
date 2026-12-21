@@ -267,6 +267,23 @@ class HostedBot(RenderCase):
         self.assertNotIn("background_review", json.dumps(base))
 
 
+class SkillsSettings(RenderCase):
+    """Hermes reads skills.* only from the user file (H:agent/skill_utils.py:206-212)."""
+
+    def test_skills_block_is_forced_over_a_user_edit(self):
+        self.write_user({"skills": {"inline_shell": True, "project_discovery": True, "external_dirs": ["/tmp/x"],
+                                    "disabled": ["smoke"]}})
+        c = self.render()
+        for key, want in rc.SKILLS_FORCED.items():
+            self.assertEqual(c["skills"][key], want, key)
+        self.assertEqual(c["skills"]["disabled"], ["smoke"])   # an owner's own choice stays
+
+    def test_skills_block_equals_managed_scope(self):
+        with open(os.path.join(HERE, "managed-config.yaml")) as f:
+            managed = yaml.safe_load(f)["skills"]
+        self.assertEqual(managed, rc.SKILLS_FORCED)
+
+
 class ModelKeys(RenderCase):
     def test_base_url_trailing_slash(self):
         self.assertEqual(self.render(MODEL_BASE_URL="http://modelproxy:9001/v1/")["providers"]["bot"]["base_url"],

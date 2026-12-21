@@ -456,6 +456,19 @@ def quarantine_credentials(home: str, qdir: str) -> list[str]:
     return moved
 
 
+# DESIGN D9: our read-only skills, no project or inline-shell skills, agent-made skills guarded and
+# ledgered, self-learning on. Kept equal to managed-config.yaml's skills: block (a test checks).
+SKILLS_FORCED = {
+    "external_dirs": ["/opt/fugal-bot/skills"],
+    "create_dir": "",
+    "project_discovery": False,
+    "inline_shell": False,
+    "guard_agent_created": True,
+    "write_approval": False,
+    "ledger": True,
+    "creation_nudge_interval": 10,
+}
+
 def build(env, current: dict, applied: dict, chromium_file: str):
     """Returns (config, next_applied, summary)."""
     base_url = model_url(env)
@@ -520,6 +533,11 @@ def build(env, current: dict, applied: dict, chromium_file: str):
         "security": {"protected_instruction_files": exec_mode != "full"},
         "agent": {"disabled_toolsets": disabled_toolsets(current, applied, deny)},
         "auxiliary": {"title_generation": {"model_upgrade_enabled": not recap_off}},
+        # Hermes reads every skills.* setting from this file only, never from Managed Scope
+        # (H:agent/skill_utils.py:206-212, load_user_config_raw_last_good; Step 4 room: with them
+        # only in /etc/hermes/config.yaml the bittensor skill was not offered and inline_shell /
+        # project_discovery were Hermes's defaults). Same values as managed-config.yaml (DESIGN D9).
+        "skills": dict(SKILLS_FORCED),
     }
     if tz:
         forced["timezone"] = tz
