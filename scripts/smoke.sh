@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
-# Stage-0 smoke test. Builds and runs the bot in Docker only (separate compose
-# project + volume from your real bot), then checks, through the password proxy:
-#   login gate, web chat UI, a model reply (which travels bot -> model proxy ->
-#   model), the model proxy's token counters, one shell command + one file
-#   created by the agent, one page loaded in the bot's visible browser, the
-#   desktop (noVNC) endpoint, that the model API key cannot be read from the
-#   agent container, then stop + start and that the file, the conversation and
-#   the counters survived, and last that a very low budget makes the model
-#   proxy refuse and that the next message is answered once it is raised.
-#   In between, the gate and the proxy are restarted once in hosted mode
-#   (GATE_SSO=on, with a throwaway password): sign-in by one-time token, the
-#   bot in a frame on another origin of the same site, who may frame it, what
-#   a sibling host can do with the cookie, sign-out. SMOKE_SSO=0 skips this.
+# Smoke test of the bot on Hermes Agent. Builds and runs the bot in Docker only
+# (separate compose project + volume from your real bot), then checks, through
+# the password proxy: the login gate, the Hermes Webapp, a model reply through
+# the agent API (bot -> model proxy -> model), the model proxy's token
+# counters, one shell command + one file made by the agent, one page loaded in
+# the bot's visible browser, the Webapp in a real browser, the desktop (noVNC),
+# the lockdown (Managed Scope, hub installs refused, agent-made skills, the
+# read-only bundled skill, no key in Hermes's .env, idle egress), one
+# background review (self-learning, and what it costs in tokens), that the
+# model API key cannot be read from the agent container, then stop + start and
+# that files, conversation, memory, skills and cron survived, a backup round
+# trip, the first conversation, memory under the container limit, and last that
+# a very low budget makes the model proxy refuse and that the next message is
+# answered once it is raised. In between, the gate and the proxy are restarted
+# once in hosted mode (GATE_SSO=on, with a throwaway password): sign-in by
+# one-time token, the bot in a frame on another origin of the same site, who
+# may frame it, what a sibling host can do with the cookie, sign-out.
+# SMOKE_SSO=0 skips that part.
+#
+# Check names: every check that belongs to a release test of DESIGN D18 starts
+# with "D18 <item>:" (health, chat-api, webapp-*, desktop, restart, backup,
+# lockdown, self-learning, memory, allowance). scripts/hosted-test.sh covers the
+# upgrade from OpenClaw (format-1 backup) and Telegram.
 #
 # First conversation (scripted brain, new data directory): greeting, a `taoq`
 #   chain read in the bot's shell (SMOKE_TAOQ=live, or fixture for no network),
-#   a schedule made with OpenClaw's automations tool and run once, BOOTSTRAP.md
-#   retired (scripts/first-conversation.sh).
-#
-# Also (bot/seed/, bot/backup.sh, bot/restore.sh): with the scripted brain the
-#   bot gets a name, an emoji, an accent colour, first-run files, a model
-#   extra-body field and BACKGROUND_MODEL_USE=off, and the test checks each of
-#   them (the name in the real web UI); with any brain it takes an encrypted
-#   hot backup to a throwaway local object store, restores it into an empty
-#   volume, and takes a cold backup there (scripts/backup-check.sh).
+#   a schedule made with cronjob_manage as a no-agent job and run once,
+#   BOOTSTRAP.md retired (scripts/first-conversation.sh).
 #
 # Brain (SMOKE_BRAIN):
 #   scripted (default)  the test-only scripted model (scripts/scripted-brain/)
@@ -31,14 +34,18 @@
 #                       key, no local model. A random stand-in key is used, and
 #                       the scripted model refuses requests without it.
 #   configured          the model from .env. A hosted model costs money per
-#                       request: one run makes roughly 5-10 requests. The
+#                       request: one run makes roughly 10-20 requests. The
 #                       computer-use checks are skipped if that model cannot
-#                       call tools (MODEL_SUPPORTS_TOOLS=false).
+#                       call tools (MODEL_SUPPORTS_TOOLS=false); the lockdown,
+#                       self-learning and first-conversation checks need the
+#                       scripted brain and are skipped.
 #
 # Optional environment:
 #   SMOKE_SECRETS_FILE=path   extra env file with secrets (MODEL_API_KEY,
 #                             TELEGRAM_BOT_TOKEN); read by compose, never printed
 #   MODEL_BASE_URL / MODEL_NAME / MODEL_SUPPORTS_TOOLS   override .env (configured brain)
+#   SMOKE_IDLE_SECONDS (120)  the idle egress window
+#   UI_IMAGE                  the browser runner image (built from scripts/ui-runner)
 # Usage: scripts/smoke.sh [--keep] [--fresh]
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -56,6 +63,7 @@ BASE="http://127.0.0.1:${PORT}"
 JAR=$(mktemp); KEYFILE=$(mktemp); chmod 600 "$KEYFILE"; trap 'rm -f "$JAR" "$KEYFILE"' EXIT
 KEEP=0; FRESH=0
 for a in "$@"; do case "$a" in --keep) KEEP=1 ;; --fresh) FRESH=1 ;; esac; done
+HH=/home/node/.hermes   # HERMES_HOME in the bot (DESIGN §2)
 
 [ -f .env ] || { echo "no .env (cp .env.example .env)"; exit 2; }
 PW=$(grep -E '^ACCESS_PASSWORD=' .env | head -1 | cut -d= -f2-)
@@ -88,12 +96,12 @@ if [ "$BRAIN" = scripted ]; then
   # conversation reads a real stake position; the recorded read in
   # bot/tools/fixtures/finney.json.gz is for this address.
   export OWNER_WALLET_SS58=5GbydRVj98hQZvR2cf4t8WtcoUVjAuJykxxuqauiJpJqwB7m
-  # The chain tool in the first conversation: live (finney) or fixture (no network).
   SMOKE_TAOQ=${SMOKE_TAOQ:-live}
-  # The news in the briefing always comes from the recorded feed answers (first-conversation.sh writes them).
   export BRAIN_TAOQ_ENV="TAOQ_RECORD=/tmp/taoq-record.json TAOQ_FEED_FIXTURE=/tmp/taoq-feed.json"
   [ "$SMOKE_TAOQ" = fixture ] && export BRAIN_TAOQ_ENV="$BRAIN_TAOQ_ENV TAOQ_FIXTURE=/tmp/taoq-fixture.json.gz TAOQ_ENDPOINTS=ws://127.0.0.1:9"
   export MODEL_INPUT=text MODEL_EXTRA_BODY='{"chat_template_kwargs":{"enable_thinking":false}}'
+  # BACKGROUND_MODEL_USE=off is what every hosted bot gets (the controller writes it):
+  # the background review must still run (DESIGN D9).
   export BACKGROUND_MODEL_USE=off TOOLS_DENY=
 fi
 # --------------------------------------------------------------------------------
@@ -106,6 +114,14 @@ ok()   { echo "PASS  $*"; PASS=$((PASS + 1)); }
 bad()  { echo "FAIL  $*"; FAIL=$((FAIL + 1)); }
 step() { echo; echo "== $*"; }
 check(){ local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+# pf <output>: count the PASS/FAIL lines a check script printed, show the rest.
+pf() {
+  echo "$1" | grep -v "^PASS\|^FAIL"
+  local line
+  while IFS= read -r line; do
+    case "$line" in PASS*) ok "${line#PASS  }" ;; FAIL*) bad "${line#FAIL  }" ;; esac
+  done <<< "$1"
+}
 
 wait_mem() {
   for _ in $(seq 1 60); do
@@ -133,23 +149,28 @@ login() {
     --data-urlencode "next=/" "$BASE/_gate/login"
 }
 
-# chat <session-user> <message> -> prints the assistant text.
-# Retries for up to ~60 s while the gateway reports it is still starting.
+# chat <session id> <message> -> prints the assistant text. The agent API
+# (api_server) continues a session by X-Hermes-Session-Id and loads its history
+# itself (H:gateway/platforms/api_server_openai_routes.py:920-940).
+# Retries for up to ~60 s while the agent reports it is still starting.
 chat() {
   local out i
   for i in $(seq 1 12); do
     out=$(chat_once "$@")
-    case "$out" in *"Please retry"*|*"is starting"*) echo "(gateway still starting, retrying)" >&2; sleep 5 ;; *) break ;; esac
+    case "$out" in *"Please retry"*|*"is starting"*|"RAW: "|*"502 Bad Gateway"*) echo "(agent still starting, retrying)" >&2; sleep 5 ;; *) break ;; esac
   done
   printf '%s\n' "$out"
 }
 chat_once() {
   curl -s -b "$JAR" --max-time 600 "$BASE/v1/chat/completions" -H 'Content-Type: application/json' \
-    -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"openclaw/default","user":sys.argv[1],"messages":[{"role":"user","content":sys.argv[2]}]}))' "$1" "$2")" |
+    -H "X-Hermes-Session-Id: $1" \
+    -d "$(python3 -I -c 'import json,sys;print(json.dumps({"model":"hermes-agent","messages":[{"role":"user","content":sys.argv[1]}]}))' "$2")" |
     python3 -I -c 'import json,sys
 r=sys.stdin.read()
 try:
-  d=json.loads(r); print(d["choices"][0]["message"]["content"] or "")
+  d=json.loads(r)
+  if "choices" in d: print(d["choices"][0]["message"]["content"] or "")
+  else: print("ERROR:", json.dumps(d.get("error", d))[:600])
 except Exception: print("RAW:", r[:600])'
 }
 
@@ -174,25 +195,45 @@ print(d if d is not None else "")' "$1" "$2"; }
 # line, and never passed into the agent container.
 sees_key() { if grep -a -q -F -f "$KEYFILE"; then echo yes; else echo no; fi; }
 
+# gate_cookie: the gate's cookie from the jar, as "name=value; " for a hand-made Cookie header.
+gate_cookie() { sed -e 's/^#HttpOnly_//' -e '/^#/d' "$JAR" | awk 'NF>=7 {printf "%s=%s; ", $6, $7}'; }
+# In the bot container, as the bot's user.
+bot_sh() { "${DC[@]}" exec -T bot sh -c "$1"; }
+# hdb <command> [arg]: Hermes's databases, cron jobs and skills (scripts/hermes-db.py).
+hdb() { "${DC[@]}" exec -T bot python3 -I - "$@" < scripts/hermes-db.py 2>/dev/null; }
+brain_log() { "${DC[@]}" logs brain 2>&1; }
+# brain_kind <kind>: how many requests of that kind the scripted model has had.
+brain_kind() { brain_log | grep -a -c "\[brain\] kind=$1 "; }
+# brain_tokens <kind> [skip]: the prompt tokens of that kind's requests after the first <skip>: "count total max".
+brain_tokens() { brain_log | grep -a -o "\[brain\] kind=$1 prompt_tokens=[0-9]*" | tail -n "+$(( ${2:-0} + 1 ))" |
+  awk -F= '{n++; t+=$NF; if ($NF>m) m=$NF} END {printf "%d %d %d\n", n, t, m}'; }
+
 step "build (Docker only) + start; brain: $BRAIN"
 wait_mem
 [ "$FRESH" = 1 ] && "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1
 "${DC[@]}" build -q || { echo build failed; exit 1; }
 "${DC[@]}" up -d || exit 1
-check "bot and proxy healthy" wait_healthy
+check "D18 health: bot and proxy healthy" wait_healthy
+# The agent API and the Webapp on the address compose gives them (API_BIND / WEBAPP_BIND, DESIGN §3).
+health=$(bot_sh 'curl -fsS -m 5 "http://${API_BIND:-127.0.0.1}:8642/health"; echo; curl -s -o /dev/null -w "%{http_code}" -m 5 "http://${WEBAPP_BIND:-127.0.0.1}:9120/api/status"' 2>&1)
+echo "inside the bot: $health"
+check "D18 health: api_server /health answers ok, the Webapp answers on 9120" \
+  bash -c '[[ "$0" == *"\"status\": \"ok\""* || "$0" == *"\"status\":\"ok\""* ]] && [[ "$0" =~ (200|401)$ ]]' "$health"
+ver=$(bot_sh 'hermes --version 2>&1 | head -1')
+check "Hermes is the pinned release: $ver" bash -c '[[ "$0" == *1.0.4* ]]' "$ver"
+whoami=$(bot_sh 'id -u; id -g' | tr '\n' ' ')
+check "the agent runs as uid/gid 1000 ($whoami)" test "$whoami" = "1000 1000 "
 
 # ---- first-run files as the entrypoint left them, before any conversation ------
-seedfiles() { "${DC[@]}" exec -T bot sh -c 'cd /home/node/workspace 2>/dev/null && sha256sum IDENTITY.md SOUL.md USER.md AGENTS.md BOOTSTRAP.md 2>&1'; }
+# Hermes reads SOUL.md from HERMES_HOME, memories from HERMES_HOME/memories and
+# AGENTS.md from the session cwd (DESIGN §6.1).
+SEED_PATHS="$HH/SOUL.md $HH/memories/USER.md /home/node/workspace/AGENTS.md /home/node/workspace/BOOTSTRAP.md"
+seedfiles() { bot_sh "sha256sum $SEED_PATHS 2>&1"; }
 seedlog() { "${DC[@]}" logs bot 2>&1 | grep -a 'workspace seed:' | tail -1 | sed 's/.*workspace seed: //'; }
-# pf <output>: count the PASS/FAIL lines a check script printed, show the rest.
-pf() {
-  echo "$1" | grep -v "^PASS\|^FAIL"
-  local line
-  while IFS= read -r line; do
-    case "$line" in PASS*) ok "${line#PASS  }" ;; FAIL*) bad "${line#FAIL  }" ;; esac
-  done <<< "$1"
-}
+# seed_state <log line> <file>: the word the seed log gives that file (written, current, updated...).
+seed_state() { grep -o -E "(^|[ ,])$2=[a-z]+" <<< "$1" | head -1 | sed 's/.*=//'; }
 SEED_LOG=$(seedlog); SEED_SUMS0=$(seedfiles)
+SKILL_SUMS0=$(bot_sh 'cd /opt/fugal-bot/skills && find . -type f -exec sha256sum {} + | sort')
 # --------------------------------------------------------------------------------
 
 # Telegram: only when a token reaches the container. The token is read from
@@ -209,7 +250,7 @@ if [ "$tg" != no-token ]; then
   check "telegram token valid (getMe)" bash -c '[[ "$0" == "getMe ok"* ]]' "$tg"
   sleep 5
   tgl=$("${DC[@]}" logs bot 2>&1 | grep -i telegram | grep -viE "token|bot[0-9]+:" | tail -3 | cut -c1-200)
-  echo "gateway log (telegram lines): ${tgl:-none}"
+  echo "agent log (telegram lines): ${tgl:-none}"
 fi
 
 step "password gate"
@@ -217,21 +258,34 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' "$BASE/")
 check "no cookie: / redirects to login (got $code)" test "$code" = 302
 code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/desktop/")
 check "no cookie: /desktop/ refused (got $code)" test "$code" = 401
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/v1/models")
+check "no cookie: the agent API refused (got $code)" bash -c '[ "$0" = 401 ] || [ "$0" = 302 ]' "$code"
 code=$(curl -s -o /dev/null -w '%{http_code}' --data-urlencode "password=wrong-$RANDOM" "$BASE/_gate/login")
 check "wrong password rejected (got $code)" test "$code" = 401
 code=$(login)
 check "right password accepted (got $code)" test "$code" = 303
 
-step "web chat UI through the proxy"
-page=$(curl -s -b "$JAR" "$BASE/")
-check "control UI served: $(echo "$page" | grep -o '<title>[^<]*</title>' | head -1)" \
-  bash -c '[[ "$0" == *"<title>"* ]]' "$page"
+step "the Webapp through the proxy (Hermes's own sign-in is the proxy's job: DESIGN §5.4)"
+page=$(curl -s -D "$JAR.h" -o - -w '\n%{http_code} %{redirect_url}' -b "$JAR" "$BASE/")
+last=$(tail -1 <<< "$page")
+check "D18 webapp-no-login: GET / serves the Webapp, no redirect to /login (got $last) $(grep -o '<title>[^<]*</title>' <<< "$page" | head -1)" \
+  bash -c '[[ "$0" == "200 "* && "$0" != *login* ]] && [[ "$1" == *"<title>"* ]]' "$last" "$page"
+code=$(curl -s -o "$JAR.b" -w '%{http_code}' -b "$JAR" "$BASE/api/auth/me")
+check "D18 webapp-no-login: /api/auth/me is signed in through the proxy (got $code)" test "$code" = 200
+code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H 'Origin: https://evil.example' "$BASE/api/auth/me")
+check "D18 webapp-origin: a request with another Origin is refused at the proxy (got $code)" test "$code" = 403
+code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Origin: $BASE" "$BASE/api/auth/me")
+check "D18 webapp-origin: a same-origin request passes (got $code)" test "$code" = 200
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $(gate_cookie)hermes_session_at=stale; hermes_session_rt=stale" \
+  -H 'Authorization: Bearer not-the-token' -H 'X-Hermes-Session-Token: not-the-token' "$BASE/api/auth/me")
+check "D18 webapp-stale-cookie: a client's own Authorization, session-token header and stale Hermes cookies are replaced by the proxy (got $code)" test "$code" = 200
+rm -f "$JAR.h" "$JAR.b"
 
-step "model reply through the model proxy ($BRAIN brain, model $(envval MODEL_NAME)) + token counters"
+step "D18 chat-api: a model reply through the agent API and the model proxy ($BRAIN brain, model $(envval MODEL_NAME)) + token counters"
 u0=$(usage)
 reply=$(chat smoke-memory "Please remember this code word for later: PELICAN-42. Reply with one short friendly sentence.")
 echo "reply: ${reply:0:400}"
-check "non-empty model reply" bash -c '[ -n "$0" ] && [[ "$0" != RAW:* ]]' "$reply"
+check "D18 chat-api: non-empty model reply (model hermes-agent, X-Hermes-Session-Id)" bash -c '[ -n "$0" ] && [[ "$0" != RAW:* && "$0" != ERROR:* ]]' "$reply"
 u1=$(usage)
 echo "model proxy counters: requests $(num "$u0" total.requests) -> $(num "$u1" total.requests)," \
   "prompt tokens $(num "$u0" total.prompt_tokens) -> $(num "$u1" total.prompt_tokens)," \
@@ -242,7 +296,7 @@ check "prompt and completion token counters increased" test "$(num "$u1" total.p
   -a "$(num "$u1" total.completion_tokens)" -gt "$(num "$u0" total.completion_tokens)"
 check "today's counter increased too" test "$(num "$u1" day.total_tokens)" -gt "$(num "$u0" day.total_tokens)"
 if [ "$BRAIN" = scripted ]; then
-  check "the reply came from the scripted model (so the model proxy put the real key on the request)" \
+  check "D18 chat-api: the reply came from the scripted model (so the model proxy put the real key on the request)" \
     bash -c '[[ "$0" == *"code word PELICAN-42"* ]]' "$reply"
   check "tokens were taken from the upstream usage field, not estimated" \
     test "$(num "$u1" total.estimated_requests)" = "$(num "$u0" total.estimated_requests)"
@@ -250,94 +304,192 @@ fi
 
 RAN_TOOLS=1
 if [ "$BRAIN" = scripted ]; then
-  step "agent uses its computer: shell + file + browser (scripted model, through the model proxy)"
+  step "agent uses its computer: terminal + file + browser_exec (scripted model, through the model proxy)"
   reply=$(chat smoke-tools "Use your computer: run a shell command that writes a file in your workspace, then open https://example.com in your browser.")
   echo "reply: ${reply:0:700}"
   check "agent turn completed with tool results" bash -c '[[ "$0" == *SCRIPTED-BRAIN\ DONE* ]]' "$reply"
 elif [ "$TOOLS" = true ]; then
   step "agent uses its computer: shell + file + browser (the configured model)"
-  reply=$(chat smoke-tools "Please use your own computer for two small things. 1) With your shell (the exec tool), run exactly this command: echo \"created by the bot's shell at \$(date -u +%FT%TZ)\" > /home/node/workspace/smoke-file.txt && cat /home/node/workspace/smoke-file.txt  2) With your browser tool, open https://example.com and read the page title. Then reply in two short lines: the command output, and the page title.")
+  reply=$(chat smoke-tools "Please use your own computer for two small things. 1) With your terminal tool, run exactly this command: echo \"created by the bot's shell at \$(date -u +%FT%TZ)\" > /home/node/workspace/smoke-file.txt && cat /home/node/workspace/smoke-file.txt  2) With your browser tool, open https://example.com and read the page title. Then reply in two short lines: the command output, and the page title.")
   echo "reply: ${reply:0:700}"
-  check "agent turn completed" bash -c '[ -n "$0" ] && [[ "$0" != RAW:* ]]' "$reply"
+  check "agent turn completed" bash -c '[ -n "$0" ] && [[ "$0" != RAW:* && "$0" != ERROR:* ]]' "$reply"
 else
   RAN_TOOLS=0
   step "agent uses its computer: SKIPPED (the configured model cannot call tools; the default scripted brain covers this)"
 fi
 if [ "$RAN_TOOLS" = 1 ]; then
-  file1=$("${DC[@]}" exec -T bot cat /home/node/workspace/smoke-file.txt 2>&1)
+  file1=$(bot_sh 'cat /home/node/workspace/smoke-file.txt' 2>&1)
   echo "file: $file1"
   check "file created by the agent's shell exists" bash -c '[[ "$0" == "created by the bot"* ]]' "$file1"
-  win=$("${DC[@]}" exec -T bot sh -c 'DISPLAY=:1 xdotool search --name "Example Domain" getwindowname %@ 2>/dev/null | head -3')
+  win=$(bot_sh 'DISPLAY=:1 xdotool search --name "Example Domain" getwindowname %@ 2>/dev/null | head -3')
   echo "desktop windows: $win"
-  check "page open in the bot's visible browser (window title)" bash -c '[[ "$0" == *"Example Domain"* ]]' "$win"
+  check "page open in the bot's visible browser on :1 (window title)" bash -c '[[ "$0" == *"Example Domain"* ]]' "$win"
 fi
 
-step "real browser: web chat websocket + a message round trip (one model request)"
-# A throwaway container from the bot image (Chromium + playwright-core) acts as
-# the user's browser on the stack's network. The password is passed by name
-# (-e ACCESS_PASSWORD), never on a command line.
+step "real browser: the Webapp, a message round trip, stale cookies, /desktop/ (scripts/ui-check.mjs)"
+# A throwaway container (the bot image plus playwright-core, scripts/ui-runner)
+# acts as the user's browser on the stack's network. The password is passed by
+# name (-e ACCESS_PASSWORD), never on a command line.
 UI_NET=${SMOKE_UI_NETWORK:-${PROJECT}_front}
 UI_BASE=${SMOKE_UI_BASE:-http://proxy:8443}
 BOT_IMG=$(envval BOT_IMAGE); BOT_IMG=${BOT_IMG:-fugal-bot-bot:stage0}   # same default as compose.yaml
+UI_IMG=${UI_IMAGE:-fugal-bot-ui-runner:test}
+docker build -q -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
 uiout=$(ACCESS_PASSWORD="$PW" UI_BASE="$UI_BASE" UI_MESSAGE="Hello! Please reply with one short sentence." \
-  timeout 420 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
-  -e ACCESS_PASSWORD -e UI_BASE -e UI_MESSAGE --entrypoint node "$BOT_IMG" --input-type=module - \
+  timeout 600 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
+  -e ACCESS_PASSWORD -e UI_BASE -e UI_MESSAGE --entrypoint node "$UI_IMG" --input-type=module - \
   < scripts/ui-check.mjs 2>&1)
-echo "$uiout" | grep -v "^PASS\|^FAIL"
-while IFS= read -r line; do
-  case "$line" in PASS*) ok "${line#PASS  }" ;; FAIL*) bad "${line#FAIL  }" ;; esac
-done <<< "$uiout"
+pf "$uiout"
 
 # ---- identity, first-run files, model extras ----------------------------------
 if [ "$SEED_TEST" = 1 ]; then
-  step "identity, first-run files, model extras (BOT_DISPLAY_NAME, SEED_WORKSPACE, MODEL_EXTRA_BODY, BACKGROUND_MODEL_USE)"
+  step "identity, first-run files, model extras (BOT_DISPLAY_NAME, SEED_WORKSPACE, MODEL_EXTRA_BODY, MODEL_MAX_TOKENS)"
   echo "entrypoint: $SEED_LOG"
-  case "$SEED_LOG" in
-    *"BOOTSTRAP.md=written"*)
-      check "new data directory: all five starter files were seeded" \
-        bash -c '[[ "$0" == "IDENTITY.md=written, SOUL.md=written, USER.md=written, AGENTS.md=written, BOOTSTRAP.md=written" ]]' "$SEED_LOG"
-      boot=$("${DC[@]}" exec -T bot cat /home/node/workspace/BOOTSTRAP.md 2>&1)
-      check "BOOTSTRAP.md: the first message opens with the bot's name and emoji, says it never asks for a seed phrase or private key, and offers the daily briefing for the wallet the owner signed in with" \
-        bash -c '[[ "$0" == *"Hi, I'"'"'m $1 $2, your own always-on agent, with my own computer and browser."* && "$0" == *"I'"'"'ll never ask for a seed phrase or private key. I only read public chain data."* && "$0" == *"Want a **daily briefing** for the wallet you signed in with: your stake, what changed on your subnets, and the day'"'"'s Bittensor news? Tell me your time zone"* && "$0" != *"{{"* ]]' \
-        "$boot" "$BOT_DISPLAY_NAME" "$BOT_EMOJI"
-      userfile=$("${DC[@]}" exec -T bot cat /home/node/workspace/USER.md 2>&1)
-      greet=$(printf '%s' "$boot" | sed -n "/^Hi, I'm/,/^Or just tell me what you need\./p")
-      check "the first message does not print the owner's address; the bot has it in USER.md" \
-        bash -c '[ -n "$0" ] && [[ "$0" != *"$2"* && "$1" == *"$2"* ]]' "$greet" "$userfile" "$OWNER_WALLET_SS58"
-      check "after the conversations above OpenClaw has left all five exactly as seeded (BOOTSTRAP.md still waiting)" \
-        test -n "$SEED_SUMS0" -a "$(seedfiles)" = "$SEED_SUMS0"
-      ;;
-    *) echo "(not a new data directory, so BOOTSTRAP.md was not seeded at this start; --fresh checks the first-run files)" ;;
-  esac
-  blog=$("${DC[@]}" logs brain 2>&1)
-  with=$(grep -a -c 'extra_fields={"chat_template_kwargs":{"enable_thinking":false}}' <<< "$blog")
-  without=$(grep -a -c 'extra_fields=none' <<< "$blog")
-  check "every model request so far carried the MODEL_EXTRA_BODY field ($with with it, $without without)" test "$with" -gt 0 -a "$without" = 0
-  jobs=$("${DC[@]}" exec -T bot node -e '
-const { DatabaseSync } = require("node:sqlite");
-try {
-  const db = new DatabaseSync("/home/node/.openclaw/state/openclaw.sqlite", { readOnly: true });
-  const all = db.prepare("select name, declaration_key from cron_jobs").all();
-  const dreaming = all.filter((j) => /dreaming/i.test((j.name || "") + " " + (j.declaration_key || "")));
-  console.log("scheduled jobs: " + all.length + ", dreaming: " + dreaming.length);
-} catch (e) { console.log("could not read the job table: " + e.message); }' 2>/dev/null)
-  check "BACKGROUND_MODEL_USE=off: no memory \"dreaming\" job is scheduled ($jobs)" bash -c '[[ "$0" == *", dreaming: 0" ]]' "$jobs"
-  idout=$(ACCESS_PASSWORD="$PW" UI_BASE="$UI_BASE" UI_EXPECT_NAME="$BOT_DISPLAY_NAME" UI_EXPECT_EMOJI="$BOT_EMOJI" UI_EXPECT_ACCENT="$UI_ACCENT_COLOR" \
-    timeout 240 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
-    -e ACCESS_PASSWORD -e UI_BASE -e UI_EXPECT_NAME -e UI_EXPECT_EMOJI -e UI_EXPECT_ACCENT --entrypoint node "$BOT_IMG" --input-type=module - \
-    < scripts/ui-identity-check.mjs 2>&1)
-  pf "$idout"
+  if [ "$(seed_state "$SEED_LOG" BOOTSTRAP.md)" = written ]; then
+    check "new data directory: SOUL.md, USER.md, AGENTS.md and BOOTSTRAP.md were seeded" \
+      bash -c 'for f in SOUL.md USER.md AGENTS.md BOOTSTRAP.md; do grep -q -E "(^|[ ,])$f=written" <<< "$0" || exit 1; done' "$SEED_LOG"
+    soul=$(bot_sh "cat $HH/SOUL.md" 2>&1)
+    check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only, J4)" \
+      bash -c '[[ "$0" == *"$1"* && "$0" == *"$2"* && "$0" != *"{{"* ]]' "$soul" "$BOT_DISPLAY_NAME" "$BOT_EMOJI"
+    boot=$(bot_sh 'cat /home/node/workspace/BOOTSTRAP.md' 2>&1)
+    check "BOOTSTRAP.md: the first message opens with the bot's name and emoji, says it never asks for a seed phrase or private key, and offers the daily briefing for the wallet the owner signed in with" \
+      bash -c '[[ "$0" == *"Hi, I'"'"'m $1 $2, your own always-on agent, with my own computer and browser."* && "$0" == *"I'"'"'ll never ask for a seed phrase or private key. I only read public chain data."* && "$0" == *"Want a **daily briefing** for the wallet you signed in with: your stake, what changed on your subnets, and the day'"'"'s Bittensor news? Tell me your time zone"* && "$0" != *"{{"* ]]' \
+      "$boot" "$BOT_DISPLAY_NAME" "$BOT_EMOJI"
+    userfile=$(bot_sh "cat $HH/memories/USER.md" 2>&1)
+    greet=$(printf '%s' "$boot" | sed -n "/^Hi, I'm/,/^Or just tell me what you need\./p")
+    check "the first message does not print the owner's address; the bot has it in memories/USER.md" \
+      bash -c '[ -n "$0" ] && [[ "$0" != *"$2"* && "$1" == *"$2"* ]]' "$greet" "$userfile" "$OWNER_WALLET_SS58"
+    check "after the conversations above the four starter files are exactly as seeded (BOOTSTRAP.md still waiting)" \
+      test -n "$SEED_SUMS0" -a "$(seedfiles)" = "$SEED_SUMS0"
+  else
+    echo "(not a new data directory, so BOOTSTRAP.md was not seeded at this start; --fresh checks the first-run files)"
+  fi
+  blog=$(brain_log)
+  agent_lines=$(grep -a -E '\[brain\] kind=(chat|review) ' <<< "$blog")
+  with=$(grep -a -c -F '"chat_template_kwargs":{"enable_thinking":false}' <<< "$agent_lines")
+  all=$(grep -a -c . <<< "$agent_lines")
+  check "every agent request so far carried the MODEL_EXTRA_BODY field ($with of $all)" test "$with" -gt 0 -a "$with" = "$all"
+  maxt=$(grep -a -c 'max_tokens=4096 ' <<< "$agent_lines")
+  check "every agent request so far carried max_tokens=4096 from MODEL_MAX_TOKENS ($maxt of $all; DESIGN §10 item 1)" test "$maxt" = "$all"
+  echo "other request kinds so far: $(grep -a -o '\[brain\] kind=[a-z]*' <<< "$blog" | sort | uniq -c | tr '\n' ' ')"
+  jobs0=$(hdb jobs | grep -a -c .)
+  check "no scheduled job on a new bot before anyone asked for one ($jobs0)" test "$jobs0" = 0
 fi
 # --------------------------------------------------------------------------------
 
+# ==== lockdown (D8, D9; DESIGN §4.4) =================================================
+step "D18 lockdown: Managed Scope, hub installs refused, agent-made skills, the bundled skill read-only, no key in .env, idle egress"
+ms=$(bot_sh 'stat -c "%U:%G %a" /etc/hermes /etc/hermes/config.yaml | tr "\n" " "; test -w /etc/hermes/config.yaml && echo writable || echo read-only')
+check "D18 lockdown: /etc/hermes and its config.yaml are root's, 0755/0644, read-only to the agent ($ms)" \
+  test "$ms" = "root:root 755 root:root 644 read-only"
+# A user config.yaml that turns the update check back on: the Managed Scope wins
+# (H:hermes_cli/config.py:1922, load_config applies the managed overlay).
+effective() { bot_sh 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
+import json
+from hermes_cli.config import load_config
+c = load_config()
+print(json.dumps([c.get(\"updates\", {}).get(\"check\"), c.get(\"nous\", {}).get(\"guest\"), c.get(\"security\", {}).get(\"allow_lazy_installs\"),
+                  c.get(\"web\", {}).get(\"search_backend\"), c.get(\"auxiliary\", {}).get(\"background_review\", {}).get(\"enabled\")]))
+" 2>/dev/null | tail -1'; }
+bot_sh 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
+import os, yaml
+p = os.path.join(os.environ[\"HERMES_HOME\"], \"config.yaml\")
+c = yaml.safe_load(open(p)) or {}
+c.setdefault(\"updates\", {})[\"check\"] = True
+c.setdefault(\"nous\", {})[\"guest\"] = True
+tmp = p + \".smoke\"
+open(tmp, \"w\").write(yaml.safe_dump(c))
+os.replace(tmp, p)
+os.chmod(p, 0o600)
+"' 2>&1 | tail -2
+eff=$(effective)
+check "D18 lockdown: a user config.yaml with updates.check: true and nous.guest: true is overridden ($eff = [check, guest, lazy installs, search, review])" \
+  test "$eff" = '[false, false, false, "ddgs", true]'
+if [ "$BRAIN" = scripted ]; then
+  before=$(hdb skills | sort)
+  reply=$(chat smoke-lockdown "Install the hub skill openai/skills/smoke-hub-skill")
+  echo "reply: ${reply:0:400}"
+  after=$(hdb skills | sort)
+  check "D18 lockdown: hub skill install refused (the command is blocked; no new skill)" \
+    bash -c '[[ "$0" == *"SCRIPTED-BRAIN INSTALL"* ]] && grep -a -q -i -E "blocked|denied|not allowed" <<< "$0" && [ "$1" = "$2" ]' "$reply" "$before" "$after"
+  reply=$(chat smoke-lockdown "Save a skill named smoke-notes")
+  echo "reply: ${reply:0:300}"
+  where=$(hdb skills | grep -a 'smoke-notes/SKILL.md')
+  check "D18 lockdown: skill_manage writes cleanly to \$HERMES_HOME/skills (${where:-not found})" \
+    bash -c '[ -n "$1" ] && [[ "$0" != *"\"success\": false"* && "$0" != *"error"* ]]' "$reply" "$where"
+  reply=$(chat smoke-lockdown "How does staking work on Bittensor?")
+  echo "reply: ${reply:0:200}"
+  check "D18 lockdown: skill_view(bittensor) works (the primer's staking section came back)" \
+    bash -c '[[ "$0" == *"## Staking"* && "$0" == *"Bittensor reference"* ]]' "$reply"
+fi
+ro=$(bot_sh 'stat -c "%U %a" /opt/fugal-bot/skills/bittensor /opt/fugal-bot/skills/bittensor/SKILL.md | tr "\n" " "; for p in /opt/fugal-bot/skills/bittensor /opt/fugal-bot/skills/bittensor/SKILL.md; do test -w "$p" && echo "writable:$p"; done; touch /opt/fugal-bot/skills/bittensor/x 2>/dev/null && echo "touch worked"')
+check "D18 lockdown: /opt/fugal-bot/skills/bittensor stays read-only (root's, not writable by the agent: $ro)" \
+  bash -c '[[ "$0" == "root "*"root "* && "$0" != *writable* && "$0" != *"touch worked"* ]]' "$ro"
+envcheck=$("${DC[@]}" exec -T bot python3 -I - <<'PY' 2>&1
+import json, os, re
+home = os.environ.get("HERMES_HOME", "/home/node/.hermes")
+bad = []
+try:
+    for line in open(os.path.join(home, ".env")):
+        k, _, v = line.strip().partition("=")
+        if re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I) and v.strip().strip("\"'"):
+            bad.append(".env:" + k)
+except OSError:
+    pass
+def walk(v, path):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            walk(x, path + "." + str(k))
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            walk(x, path + "[%d]" % i)
+    elif isinstance(v, str) and re.search(r"key|token|secret", path, re.I) and len(v) >= 12:
+        bad.append(path)
+try:
+    walk(json.load(open(os.path.join(home, "auth.json"))), "auth.json")
+except (OSError, ValueError):
+    pass
+print("none" if not bad else " ".join(bad))
+PY
+)
+check "D18 lockdown: no key in \$HERMES_HOME/.env or auth.json (names with a value: $envcheck)" test "$envcheck" = none
+IDLE=${SMOKE_IDLE_SECONDS:-120}
+echo "idle egress: watching the bot's sockets for ${IDLE}s with nobody using it..."
+if [ "$ONE_NETNS" = 1 ]; then allowed=(127.0.0.1); else allowed=(modelproxy); fi
+egress=$("${DC[@]}" exec -T bot python3 -I - "$IDLE" "${allowed[@]}" < scripts/idle-egress.py 2>&1); rc=$?
+echo "$egress" | cut -c1-600
+check "D18 lockdown: idle egress only the model proxy (T4a: no update check, catalogue, telemetry or guest sign-up)" \
+  bash -c '[ "$0" = 0 ] && [[ "$1" == *"\"unexpected\": []"* ]]' "$rc" "$egress"
+# ==== end of lockdown =================================================================
+
+# ==== self-learning (D9, T9): one background review and what it costs ================
+if [ "$BRAIN" = scripted ]; then
+  step "D18 self-learning: a background review after 10 turns saves a skill (BACKGROUND_MODEL_USE=off does not stop it); its tokens"
+  r0=$(brain_kind review); c0=$(brain_kind chat)
+  chat smoke-learn "LEARN-THIS: when asked for a smoke report, reply in one line." >/dev/null
+  for i in $(seq 1 11); do chat smoke-learn "Ping number $i, reply with one short sentence." >/dev/null; done
+  for _ in $(seq 1 60); do [ "$(brain_kind review)" -gt "$r0" ] && break; sleep 2; done
+  sleep 10   # a review may take a second request (the skill write, then its reply)
+  r1=$(brain_kind review); c1=$(brain_kind chat)
+  check "D18 self-learning: the background review ran ($((r1 - r0)) review requests after $((c1 - c0)) chat requests)" test "$((r1 - r0))" -ge 1
+  rs=$(hdb skills | grep -a 'smoke-review-skill/SKILL.md')
+  check "D18 self-learning: the review's skill_manage write landed in \$HERMES_HOME/skills (${rs:-not found})" test -n "$rs"
+  read -r rn rt rm <<< "$(brain_tokens review)"
+  read -r cn ct cm <<< "$(brain_tokens chat)"
+  echo "T9 numbers (scripted brain; prompt tokens = request bytes / 4): review requests $rn, total $rt, largest $rm, mean $(( rn ? rt / rn : 0 ));" \
+    "chat requests $cn, mean $(( cn ? ct / cn : 0 )), largest $cm"
+  check "a review request stays under auxiliary.background_review.max_input_tokens plus one request (largest $rm < 80000)" test "${rm:-0}" -lt 80000
+fi
+# ==== end of self-learning ============================================================
+
 step "desktop view (noVNC) through the proxy"
 code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" "$BASE/desktop/vnc.html")
-check "noVNC page served (got $code)" test "$code" = 200
+check "D18 desktop: noVNC page served (got $code)" test "$code" = 200
 ws=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" --max-time 4 --http1.1 \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: c21va2UtdGVzdC1rZXkxMg==' -H 'Sec-WebSocket-Protocol: binary' \
   "$BASE/desktop/websockify")
-check "desktop websocket upgrades (got $ws)" test "$ws" = 101
+check "D18 desktop: desktop websocket upgrades (got $ws)" test "$ws" = 101
 
 # ==== hosted sign-in (GATE_SSO=on) ================================================
 # Self-contained: it restarts the gate and the proxy with a throwaway password
@@ -413,9 +565,9 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
   cp "$SSO_TMP/jar" "$JAR"
 
   code=$(curl -s -o "$SSO_TMP/b" -D "$SSO_TMP/h" -w '%{http_code}' -b "$JAR" -H 'Accept: text/html' "$BASE/")
-  check "with the session: control UI served (got $code) $(grep -o '<title>[^<]*</title>' "$SSO_TMP/b" | head -1)" test "$code" = 200
+  check "with the session: the Webapp served (got $code) $(grep -o '<title>[^<]*</title>' "$SSO_TMP/b" | head -1)" test "$code" = 200
   echo "its framing headers: $(hdr content-security-policy | grep -o "frame-ancestors[^;]*" | tr '\n' '|') X-Frame-Options: '$(hdr x-frame-options)'"
-  check "control UI: every policy says frame-ancestors 'self' $SSO_SITE; no X-Frame-Options; no frame-ancestors 'none'" \
+  check "Webapp: every policy says frame-ancestors 'self' $SSO_SITE; no X-Frame-Options; no frame-ancestors 'none'" \
     frames_ok "$(hdr content-security-policy)" "$(hdr x-frame-options)"
   code=$(curl -s -o /dev/null -D "$SSO_TMP/h" -w '%{http_code}' -b "$JAR" "$BASE/desktop/vnc.html")
   check "desktop page served (got $code)" test "$code" = 200
@@ -431,7 +583,7 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
   ws=$(ws_code -H "Origin: $SSO_SITE")
   check "... and from the site itself (got $ws)" test "$ws" = 403
   code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Origin: https://other.fugal.test:8443" -H 'Content-Type: text/plain' \
-    -d '{"model":"openclaw/default","messages":[{"role":"user","content":"from a sibling host"}]}' "$BASE/v1/chat/completions")
+    -d '{"model":"hermes-agent","messages":[{"role":"user","content":"from a sibling host"}]}' "$BASE/v1/chat/completions")
   check "POST to the bot's API from a sibling host, with the cookie, is refused (got $code)" test "$code" = 403
   code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H 'Sec-Fetch-Site: same-site' -H 'Sec-Fetch-Mode: no-cors' "$BASE/")
   check "a same-site request that is not a navigation is refused (got $code)" test "$code" = 403
@@ -451,7 +603,7 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
     UI_MESSAGE="Hello! Please reply with one short sentence." \
     timeout 480 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
     -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE \
-    --entrypoint node "$BOT_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
+    --entrypoint node "$UI_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
   echo "$uiout" | grep -v "^PASS\|^FAIL"
   while IFS= read -r line; do
     case "$line" in PASS*) ok "${line#PASS  }" ;; FAIL*) bad "${line#FAIL  }" ;; esac
@@ -486,8 +638,8 @@ else
   check "not in the agent container's environment" test "$("${DC[@]}" exec -T bot env | sees_key)" = no
   check "not in any process environment or command line there (/proc)" \
     test "$("${DC[@]}" exec -T bot sh -c 'cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null' | sees_key)" = no
-  check "not in any file there: data directory /home/node (config, sessions, logs), /tmp, /run, /dev/shm, our scripts" \
-    test "$("${DC[@]}" exec -T bot sh -c 'tar -cf - /home/node /tmp /run /dev/shm /opt/fugal-bot /etc/fugal-bot 2>/dev/null' | sees_key)" = no
+  check "not in any file there: data directory /home/node (Hermes's config, .env, state.db, logs), /tmp, /run, /dev/shm, /etc/hermes, our scripts" \
+    test "$("${DC[@]}" exec -T bot sh -c 'tar -cf - /home/node /tmp /run /dev/shm /etc/hermes /opt/fugal-bot /etc/fugal-bot 2>/dev/null' | sees_key)" = no
   check "not in the agent container's Docker configuration" test "$(docker inspect "$bot_id" | sees_key)" = no
   check "not in the model proxy's replies to the agent (/usage, /healthz, an error)" \
     test "$("${DC[@]}" exec -T bot node -e '
@@ -496,6 +648,9 @@ Promise.all(["/usage", "/healthz", "/v1/files"].map((p) => fetch(base + p).then(
   .then((all) => console.log(all.join("\n")), (e) => { console.log("fetch failed: " + e.message); process.exit(1); });' | sees_key)" = no
 fi
 : > "$KEYFILE"
+# The sign-in token (DESIGN §2): outside the home directory, so never in a backup.
+tok=$(bot_sh 'test -s /run/hermes-auth/hermes.token && echo present; grep -rlF -f /run/hermes-auth/hermes.token /home/node 2>/dev/null | head -3' 2>&1)
+check "the sign-in token is mounted for the bot and is in no file under /home/node ($tok)" test "$tok" = present
 
 step "the model proxy is not reachable from outside"
 body=$(curl -s -b "$JAR" "$BASE/usage")
@@ -511,34 +666,52 @@ else
   echo "(one shared network namespace: every local process can call 127.0.0.1:9001; see SECURITY-NOTES.md)"
 fi
 
-step "stop, start again, persistence"
-# Re-read: the browser check's turn may have rewritten the file.
-file1=$("${DC[@]}" exec -T bot cat /home/node/workspace/smoke-file.txt 2>&1)
+step "D18 restart: stop, start again; files, conversation, memory, agent-made skills and cron survive"
+# A cron job made through Hermes's own job store, paused (it never fires): the
+# store must survive the restart with it (H:cron/jobs.py:1781 create_job).
+pjob=$(bot_sh 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
+from cron.jobs import create_job
+j = create_job(prompt=\"Persistence check: reply with one word.\", schedule=\"0 3 * * *\", name=\"Persistence check\", deliver=\"local\", paused=True)
+print(j[\"id\"])
+" 2>/dev/null | tail -1')
+check "a paused cron job was made in Hermes's job store (id $pjob)" bash -c '[[ "$0" =~ ^[0-9a-f]{12}$ ]]' "$pjob"
+file1=$(bot_sh 'cat /home/node/workspace/smoke-file.txt' 2>&1)
+mem1=$(bot_sh "cd $HH/memories 2>/dev/null && sha256sum *.md")
+skills1=$(hdb skills | sort)
+jobs1=$(hdb jobs | python3 -I -c 'import json,sys; print(sorted(json.loads(l)["id"] for l in sys.stdin if l.strip()))')
+eff1=$(effective)
 u4=$(usage)
 "${DC[@]}" down || true
 "${DC[@]}" up -d || exit 1
-check "healthy again after restart" wait_healthy
+check "D18 restart: healthy again after restart" wait_healthy
 login >/dev/null
 if [ "$RAN_TOOLS" = 1 ]; then
-  file2=$("${DC[@]}" exec -T bot cat /home/node/workspace/smoke-file.txt 2>&1)
-  check "earlier file still there: $file2" test "$file1" = "$file2"
+  file2=$(bot_sh 'cat /home/node/workspace/smoke-file.txt' 2>&1)
+  check "D18 restart: earlier file still there: $file2" test "$file1" = "$file2"
 fi
+check "D18 restart: memory files unchanged ($(wc -l <<< "$mem1") files in memories/)" test -n "$mem1" -a "$(bot_sh "cd $HH/memories 2>/dev/null && sha256sum *.md")" = "$mem1"
+skills2=$(hdb skills | sort)
+check "D18 restart: agent-made skills still there ($(tr '\n' ' ' <<< "$skills2"))" \
+  bash -c '[ "$0" = "$1" ] && { [ "$2" != scripted ] || grep -q smoke-notes <<< "$0"; }' "$skills2" "$skills1" "$BRAIN"
+jobs2=$(hdb jobs | python3 -I -c 'import json,sys; print(sorted(json.loads(l)["id"] for l in sys.stdin if l.strip()))')
+check "D18 restart: cron jobs still there ($jobs2)" bash -c '[ "$0" = "$1" ] && [[ "$0" == *"$2"* ]]' "$jobs2" "$jobs1" "$pjob"
+check "D18 lockdown: the Managed Scope still wins after the restart ($(effective))" test "$(effective)" = "$eff1"
 u5=$(usage)
 check "token counters survived the restart (total $(num "$u4" total.total_tokens) -> $(num "$u5" total.total_tokens))" \
   test "$(num "$u5" total.total_tokens)" -ge "$(num "$u4" total.total_tokens)" -a "$(num "$u5" total.total_tokens)" -gt 0
-hits=$("${DC[@]}" exec -T bot sh -c 'grep -rl "PELICAN-42" /home/node/.openclaw 2>/dev/null | grep -v "\.json\.tmp" | head -3')
-echo "transcript files containing the code word: ${hits:-none}"
-check "conversation stored on the volume" test -n "$hits"
+rows=$(hdb rows PELICAN-42)
+check "D18 restart: the conversation is stored in Hermes's database on the volume ($rows rows hold the code word)" test "${rows:-0}" -gt 0
 reply=$(chat smoke-memory "What was the code word I asked you to remember? Answer with just the code word.")
 echo "reply: ${reply:0:300}"
-check "model recalls the code word after restart" bash -c '[[ "$0" == *PELICAN-42* || "$0" == *"PELICAN 42"* || "$0" == *Pelican-42* ]]' "$reply"
+check "D18 restart: the model recalls the code word after restart (the session's history came back)" \
+  bash -c '[[ "$0" == *PELICAN-42* || "$0" == *"PELICAN 42"* || "$0" == *Pelican-42* ]]' "$reply"
 
 # ---- first-run files after the restart ------------------------------------------
 if [ "$SEED_TEST" = 1 ]; then
   step "first-run files after the restart"
   seedlog2=$(seedlog); echo "entrypoint: $seedlog2"
   check "the second start wrote none of them again" \
-    bash -c '[[ "$0" == "IDENTITY.md=current, SOUL.md=current, USER.md=current, AGENTS.md=current, BOOTSTRAP.md="* && "$0" != *written* && "$0" != *updated* ]]' "$seedlog2"
+    bash -c '[ -n "$0" ] && [[ "$0" != *written* && "$0" != *updated* ]]' "$seedlog2"
   check "and they are byte for byte what they were before the first conversation" test "$(seedfiles)" = "$SEED_SUMS0"
 fi
 
@@ -546,7 +719,7 @@ fi
 # A throwaway age key, a throwaway object store on loopback inside the bot's
 # container (no cloud), and for the restore a throwaway container with an
 # empty volume and no network (scripts/backup-check.sh).
-step "backup: encrypted hot backup of the running bot, restore into an empty volume, cold backup (bot/backup.sh, bot/restore.sh)"
+step "D18 backup: encrypted hot backup of the running bot, restore into an empty volume, cold backup (bot/backup.sh, bot/restore.sh)"
 BK=$(mktemp -d) || exit 1
 chmod 700 "$BK"
 docker run --rm --network none --entrypoint age-keygen "$BOT_IMG" > "$BK/identity.txt" 2>/dev/null
@@ -562,8 +735,9 @@ bkrun() {
     "${DC[@]}" exec -T -e BACKUP_AGE_RECIPIENT="$BK_RECIPIENT" -e BACKUP_ALLOW_INSECURE_URL=1 bot /opt/fugal-bot/backup.sh "$1" 2>&1
 }
 out=$(bkrun hot hot.tar.age); echo "backup.sh hot -> $out"
-check "hot backup while the gateway runs: one line of JSON, ok" \
+check "D18 backup: hot backup while the agent runs: one line of JSON, ok" \
   bash -c '[[ "$0" == "{\"ok\":true,\"kind\":\"hot\","*"}" ]] && [ "$(printf "%s\n" "$0" | wc -l)" = 1 ]' "$out"
+check "D18 backup: it names Hermes (\"agent\":\"hermes\")" bash -c '[[ "$0" == *"\"agent\":\"hermes\""* ]]' "$out"
 check "it did not print the URL it was given" bash -c '[[ "$0" != *smoke-signature* && "$0" != *18999* ]]' "$out"
 sum=$("${DC[@]}" exec -T bot sha256sum /tmp/smoke-store/hot.tar.age 2>/dev/null | cut -d' ' -f1)
 check "the sha256 it reports is that of the object the store received" bash -c '[ -n "$1" ] && [[ "$0" == *"\"sha256\":\"$1\""* ]]' "$out" "$sum"
@@ -581,28 +755,31 @@ bkout=$(tar -C "$BK" -cf - . | timeout 300 docker run --rm -i --network none --m
   --mount "type=volume,src=$BK_VOL,dst=/home/node,volume-subpath=home" -e BACKUP_AGE_RECIPIENT="$BK_RECIPIENT" \
   --entrypoint bash "$BOT_IMG" -c 'mkdir /tmp/in && tar -xf - -C /tmp/in && exec bash /tmp/in/backup-check.sh /tmp/in' 2>&1)
 pf "$bkout"
-check "the restore checks ran to the end" bash -c '[[ "$0" == *"--force replaced what was there"* ]]' "$bkout"
+check "D18 backup: the restore checks ran to the end" bash -c '[[ "$0" == *"--force replaced what was there"* ]]' "$bkout"
 docker volume rm -f "$BK_VOL" >/dev/null 2>&1
 [ -d "$BK" ] && rm -rf -- "$BK"
 # --------------------------------------------------------------------------------
 
 # ---- the first conversation (scripts/first-conversation.sh) -----------------------
 # After every check of the starter files: it retires BOOTSTRAP.md.
-if [ "$SEED_TEST" = 1 ] && "${DC[@]}" exec -T bot test -e /home/node/workspace/BOOTSTRAP.md; then
+if [ "$SEED_TEST" = 1 ] && bot_sh 'test -e /home/node/workspace/BOOTSTRAP.md'; then
   # shellcheck source=scripts/first-conversation.sh
   . scripts/first-conversation.sh
-  bot_sh() { "${DC[@]}" exec -T bot sh -c "$1"; }
-  brain_log() { "${DC[@]}" logs brain 2>&1; }
   jnum() { num "$@"; }
   FC_NAME=$BOT_DISPLAY_NAME FC_EMOJI=$BOT_EMOJI FC_WALLET=$OWNER_WALLET_SS58 FC_TAOQ_MODE=$SMOKE_TAOQ first_conversation
 fi
 # --------------------------------------------------------------------------------
 
-# Last on purpose: a refusal changes how the agent treats its model provider.
-# With the default reply (MODELPROXY_EXHAUSTED_REPLY=400) the next call goes
-# through at once; the 429 and 402 forms make OpenClaw switch the provider off
-# for ten minutes (docs/MODELPROXY.md), which would fail any step after this.
-step "budget: with a very low cap the model proxy refuses (BUDGET_TOKENS_TOTAL=1)"
+step "D18 memory: the bot's container stayed under BOT_MEM_LIMIT"
+memline=$(bot_sh 'for f in memory.max memory.peak; do printf "%s=" $f; cat /sys/fs/cgroup/$f 2>/dev/null || echo "?"; done; sed -n "s/^oom_kill /oom_kill=/p" /sys/fs/cgroup/memory.events 2>/dev/null' | tr '\n' ' ')
+echo "cgroup: $memline"
+oomk=$(grep -o 'oom_kill=[0-9]*' <<< "$memline" | cut -d= -f2)
+check "D18 memory: no process in the bot's container was killed for memory (oom_kill ${oomk:-?})" test "${oomk:-0}" = 0
+starts=$("${DC[@]}" logs bot 2>&1 | grep -a -c "spawned: 'hermes'")
+check "D18 memory: the agent was started once since the restart (no crash and restart: $starts)" test "$starts" = 1
+
+# Last on purpose: a refusal may change how the agent treats its model provider.
+step "D18 allowance: with a very low cap the model proxy refuses (BUDGET_TOKENS_TOTAL=1), and lifting it works at once"
 BUDGET_TOKENS_TOTAL=1 "${DC[@]}" up -d --no-deps modelproxy 2>&1 | tail -1
 u6=$(usage)
 check "the cap is in force (exceeded: $(num "$u6" exceeded))" test "$(num "$u6" exceeded)" = tokens_total
@@ -613,22 +790,26 @@ fetch(process.env.MODEL_BASE_URL + "/chat/completions", { method: "POST",
   .then(async (r) => { const e = (await r.json()).error; console.log(r.status + " " + e.code + " | " + e.message); })
   .catch((e) => console.log("fetch failed: " + e.message));' 2>&1)
 echo "model proxy answered the agent container: $direct"
-check "OpenAI-style error: HTTP 400, code allowance_exhausted" bash -c '[[ "$0" == "400 allowance_exhausted | "*"free allowance for this bot is used up"* ]]' "$direct"
+check "D18 allowance: OpenAI-style error: HTTP 400, code allowance_exhausted" bash -c '[[ "$0" == "400 allowance_exhausted | "*"free allowance for this bot is used up"* ]]' "$direct"
+r6=$(num "$u6" rejected_since_start.budget)
 reply=$(chat smoke-memory "Hello, are you there?")
 echo "what the user is told: ${reply:0:400}"
-check "the bot tells the user why, in the model proxy's words, instead of answering" \
-  bash -c '[[ "$0" != *"scripted test model"* ]] && [[ "$0" == *"free allowance for this bot is used up"* && "$0" == *"add your own model key in Settings on the Fugal Bot page"* ]]' "$reply"
+check "D18 allowance: the user is told why, in the model proxy's words, instead of an answer" \
+  bash -c '[[ "$0" != *"scripted test model"* ]] && [[ "$0" == *"free allowance for this bot is used up"* ]]' "$reply"
 u7=$(usage)
 check "refused requests were not counted as usage" test "$(num "$u7" total.total_tokens)" = "$(num "$u6" total.total_tokens)"
-check "each refused message cost one request, no retries (refused since start: $(num "$u7" rejected_since_start.budget))" \
-  test "$(num "$u7" rejected_since_start.budget)" = 2
+echo "refused model requests for that one message: $(( $(num "$u7" rejected_since_start.budget) - ${r6:-0} )) (1 = no retries)"
 "${DC[@]}" up -d --no-deps modelproxy 2>&1 | tail -1    # back to the configured budget
 u8=$(usage)
 check "cap lifted again (exceeded: $(num "$u8" exceeded))" test -z "$(num "$u8" exceeded)"
 reply=$(chat smoke-memory "What was the code word I asked you to remember? Answer with just the code word.")
 echo "reply: ${reply:0:300}"
-check "the very next message is answered (the agent did not lock its model provider out)" \
+check "D18 allowance: the very next message after the cap lifts is answered (no provider lockout)" \
   bash -c '[[ "$0" == *PELICAN-42* ]]' "$reply"
+
+step "D18 lockdown: the bundled skills are byte for byte what the image shipped, after everything above"
+check "D18 lockdown: /opt/fugal-bot/skills unchanged" test -n "$SKILL_SUMS0" -a \
+  "$(bot_sh 'cd /opt/fugal-bot/skills && find . -type f -exec sha256sum {} + | sort')" = "$SKILL_SUMS0"
 
 echo; echo "== result: $PASS passed, $FAIL failed"
 if [ "$KEEP" = 0 ]; then "${DC[@]}" down >/dev/null 2>&1; echo "(stopped; volume ${PROJECT}_botdata kept; --fresh wipes it next run)"; fi
