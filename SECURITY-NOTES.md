@@ -59,13 +59,18 @@ another managed folder: that is why it counts as layer A, not B.
 | Self-learning (on; see below) | `skills`, `curator`, `memory`, `auxiliary.background_review` | First-party learning on, third-party skills off |
 | Agents scheduling more agents from a schedule | `cron.allow_agent_scheduling: false` | Stops a scheduled run from creating more schedules unattended |
 | Commands that would widen the agent's powers | `approvals.deny` globs: skill and plugin installs, `hermes update`, `hermes setup`, `hermes config set`, Managed Scope overrides, pip or uv into Hermes's environment | Blocked in every approval mode, also with approvals off; a speed bump (layer A) |
+| The Webapp's install, update and setup buttons | The proxy answers 403 on the Webapp routes that install or update code (skill hub, plugin and connector catalogs, Hermes's updater, local model runtimes and downloads, tool and memory-provider installers) and on its messaging setup pages, which write credentials into `~/.hermes/.env` | No setting of ours refuses all of them inside Hermes; the bot runs only the code in its image, and its credentials come from the controller (layer A) |
 | Toolsets that cannot work here | `agent.disabled_toolsets: [computer_use, tts, image_gen, video_gen, kanban, connections]` | Fewer tools offered, fewer prompt tokens on every call |
 <!-- H:approval/floors.py:1-8, :30-37 (deny globs run before mode off / yolo) -->
 <!-- H:hermes_cli/config_defaults.py:1733 (allow_lazy_installs), :2353 (lsp install_strategy), :2629 (nous.guest), :2261 (profile_build), :1697 (adopt_external_logins), :2456 (bot_desktop.auto_start) -->
 
 `hermes config set` is blocked because it writes secrets into
-`~/.hermes/.env`. The renderer never writes a secret, and a start-time check
-and a test fail if `~/.hermes/.env` or `auth.json` holds a key.
+`~/.hermes/.env`. The renderer never writes a secret. Before every start of
+the agent it moves `~/.hermes/.env` (or `.op.env`) with any setting in it,
+and an `auth.json` holding a credential, to `~/.fugal-quarantine/` (mode
+0700, outside anything Hermes reads), with a warning in the log; the bot
+still starts. Hermes would otherwise load that file over the bot's own
+environment. The quarantine folder is never backed up.
 
 **Not removed:** nothing in `/opt/hermes` is deleted. The image still holds
 Hermes's skill-hub and plugin commands, its bundled plugins, and the
@@ -297,18 +302,32 @@ with a deployment token:
   (authorization headers and cookies), so the browser can neither replace
   the token nor needs to know it. Hermes's Webapp then opens with no second
   sign-in.
-- The Webapp's own sockets use one-use tickets that the page asks for over
-  the same authenticated path; the token never appears in an address.
-  <!-- H:hermes_cli/web_routers/webapp.py:1-5, :162-220 -->
+- The Webapp's chat socket: behind Hermes's sign-in, a socket ticket the
+  page asks for does not open the socket, so the proxy adds the token to the
+  socket's address on its way to Hermes (after removing any credential the
+  browser put there). The browser never sees it, and neither log records it:
+  Caddy logs the request as the browser sent it, and Hermes's listener logs
+  only warnings. The Webapp's host-terminal panel does not open behind this
+  sign-in; the desktop and the agent's own shell are unaffected.
+  <!-- H:hermes_cli/web_session_sockets.py:121-137, H:hermes_cli/web_server_chat.py:300-346, H:hermes_cli/web_server_lifecycle.py:669 -->
 - The agent API (`/v1/*`) is routed only when `ENABLE_OPENAI_API` is not
   `false`; otherwise the proxy answers 404. Its `/health` answers without
   the token, so the health check needs no secret.
   <!-- H:gateway/platforms/api_server.py:2211-2213 -->
 
-The agent can read the bot's copy of the token. That gives it nothing new:
-it is the owner's own agent reaching its own web chat, the same trust the
-earlier loopback sign-in gave. The token opens only this bot, and only from
-inside the bot's network or through the gate.
+**The agent can sign in to itself.** The agent (uid 1000) can read the
+bot's copy of the token (`/run/hermes-auth/hermes.token`; Hermes's process
+environment holds it too, and runs as the same user), and it can reach its
+own Webapp and agent API: the Webapp also listens on `127.0.0.1:9120` in
+both layouts, and the agent API listens on the bot's own address. So the
+agent, or a model that is prompt-injected, can call its own web chat and
+API, with every power the owner has there, without the gate. This is
+accepted: it is the owner's own agent, and it gains nothing it could not
+already do with its shell. The boundary is the container (layer B), not
+the token. The token opens only this bot, and from outside only through
+the gate. Hermes also keeps its own browser credential in
+`~/.hermes/webapp/session-token` (made again at every start); it is not our
+token, the proxy never sends it, and backups leave it out.
 
 ### Hosted mode: sign-in by one-time token (`GATE_SSO=on`)
 
@@ -518,8 +537,10 @@ What it does not contain: the model API key or the per-bot gateway token
 (they are in the model proxy's environment), the access password, the
 Telegram token, the tunnel token (all environment only), the model proxy's
 usage counters, the proxy's TLS state, the sign-in token (kept outside the
-bot's home, `volume-init` makes it again), browser and package caches, logs,
-and the VNC password.
+bot's home, `volume-init` makes it again), Hermes's own Webapp credential
+(`~/.hermes/webapp/session-token`, made again at start), the files moved to
+`~/.fugal-quarantine/`, browser and package caches, logs, and the VNC
+password.
 
 Who can read one:
 
