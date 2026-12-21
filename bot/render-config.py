@@ -114,10 +114,13 @@ KNOWN_TOOLSETS = frozenset({
 # --disable-background-networking, --disable-component-update, --disable-sync, --no-first-run).
 # The spike saw Chrome for Testing still reach Google while open (DNS over HTTPS to 8.8.8.8, other
 # Google hosts) and show two banners; Hermes folds every --disable-features into one switch.
+# The final run measured that the DnsOverHttps feature switch does not stop DNS over HTTPS: that,
+# and Google as default search (www.google.com kept open), are set by Chrome's managed policy
+# (bot/chromium-policy.json). NetworkTimeServiceQuerying: no clients2.google.com/time request.
 CHROMIUM_ARGS = [
     "--test-type",  # no "Chrome for Testing" / "--no-sandbox" banners
     "--disable-features=DnsOverHttps,OptimizationHints,MediaRouter,AutofillServerCommunication,"
-    "CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions",
+    "CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,NetworkTimeServiceQuerying",
     "--disable-domain-reliability",
     "--disable-client-side-phishing-detection",
     "--no-pings",

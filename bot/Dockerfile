@@ -146,6 +146,20 @@ COPY --chown=root:root seed/ /opt/fugal-bot/seed/
 COPY --chown=root:root skills/ /opt/fugal-bot/skills/
 COPY --chown=root:root tools/taoq.py /opt/fugal-bot/tools/taoq.py
 COPY --chown=root:root openbox-autostart /etc/xdg/openbox/autostart
+# Chrome for Testing's managed policy (the directory its binary names:
+# /etc/opt/chrome_for_testing/policies), root-owned, read-only to the bot. Measured in the final
+# Cathedral run with Hermes's launch flags plus ours: the --disable-features=DnsOverHttps switch
+# does not stop DNS over HTTPS (open connections to 8.8.8.8, 8.8.4.4 and Cloudflare's DoH hosts),
+# and Google as the default search engine keeps a connection to www.google.com open even on
+# about:blank (/async/folae prefetch). With this policy, plus NetworkTimeServiceQuerying among the
+# disabled features (bot/render-config.py), an open Chromium on about:blank reached no host at
+# all. DuckDuckGo matches the bot's own web_search backend (J7).
+COPY --chown=root:root chromium-policy.json /etc/opt/chrome_for_testing/policies/managed/fugal-bot.json
+RUN chown -R root:root /etc/opt/chrome_for_testing \
+ && chmod 0755 /etc/opt /etc/opt/chrome_for_testing /etc/opt/chrome_for_testing/policies /etc/opt/chrome_for_testing/policies/managed \
+ && chmod 0644 /etc/opt/chrome_for_testing/policies/managed/fugal-bot.json \
+ && python3 -I -c 'import json; p = json.load(open("/etc/opt/chrome_for_testing/policies/managed/fugal-bot.json")); assert p["DnsOverHttpsMode"] == "off", p' \
+ && grep -a -q /etc/opt/chrome_for_testing/policies "$(cat /etc/hermes/chromium-executable-path)"
 # The noVNC web root, root-owned (the agent may write /tmp, so it is not built there at start):
 # Debian's noVNC, our landing page, and a link to the per-volume VNC password it reads.
 # An empty, root-owned "bundle": Hermes copies no skills into ~/.hermes/skills.

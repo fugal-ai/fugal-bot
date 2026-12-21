@@ -139,10 +139,16 @@ async function sidebarCheck(view) {
 }
 
 // Send a message from the page; wait for a new assistant message that stops changing.
+// The Webapp may reopen the last conversation at "/" and then send from it into a new one
+// (final run: the stale-cookie step opened "chat #6", the reply landed in "chat #7", one
+// assistant message there against two counted before). So when the thread shown changes
+// (the document title moves on), the count starts again from zero.
 async function chatRoundTrip(page, view, text) {
   const count = () => view.locator(`${VIEWPORT} ${ASSISTANT}`).count().catch(() => 0);
   const lastText = () => view.locator(`${VIEWPORT} ${ASSISTANT}`).last().innerText().catch(() => "");
-  const before = await count();
+  const title = () => view.evaluate(() => document.title).catch(() => "");
+  let before = await count();
+  const title0 = await title();
   const box = view.locator(COMPOSER).first();
   await box.click();
   await page.keyboard.type(text);
@@ -150,6 +156,7 @@ async function chatRoundTrip(page, view, text) {
   let got = "", stable = 0;
   for (const t0 = Date.now(); Date.now() - t0 < 240000;) {
     await page.waitForTimeout(2000);
+    if (before > 0 && (await title()) !== title0) before = 0;
     if ((await count()) <= before) continue;
     const now = (await lastText()).trim();
     stable = now && now === got ? stable + 1 : 0;
@@ -348,6 +355,7 @@ async function main() {
     else await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
     if (await webappChecks(page, view, "stale-cookie")) {
       const reply = await chatRoundTrip(page, view, MESSAGE);
+      console.log(`      stale-cookie reply: ${JSON.stringify(reply.slice(0, 200))} (title ${JSON.stringify(await view.evaluate(() => document.title).catch(() => ""))})`);
       if (reply && !reply.startsWith("(unfinished)")) pass("D18 webapp-stale-cookie: with stale Hermes cookies the chat still works, no second login");
       else fail("D18 webapp-stale-cookie: no finished reply with stale Hermes cookies");
     } else fail("D18 webapp-stale-cookie: the chat was not usable with stale Hermes cookies");

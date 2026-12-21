@@ -1009,5 +1009,40 @@ class AgainstHermes(RenderCase):
                                "guest_mode": False, "GATEWAY_ALLOW_ALL_USERS": None, "TELEGRAM_ALLOWED_USERS": "42"})
 
 
+class ChromiumPolicy(unittest.TestCase):
+    """bot/chromium-policy.json, baked into the image as Chrome for Testing's managed policy."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "chromium-policy.json")) as f:
+            self.policy = json.load(f)
+        with open(os.path.join(here, "Dockerfile")) as f:
+            self.dockerfile = f.read()
+
+    def test_no_dns_over_https(self):
+        self.assertEqual(self.policy["DnsOverHttpsMode"], "off")
+
+    def test_default_search_is_duckduckgo_not_google(self):
+        self.assertIs(self.policy["DefaultSearchProviderEnabled"], True)
+        self.assertTrue(self.policy["DefaultSearchProviderSearchURL"].startswith("https://duckduckgo.com/?q="))
+        self.assertIn("{searchTerms}", self.policy["DefaultSearchProviderSearchURL"])
+        self.assertNotIn("google", json.dumps(self.policy).lower())
+
+    def test_only_the_measured_policies(self):
+        self.assertEqual(sorted(self.policy), sorted([
+            "DnsOverHttpsMode", "DefaultSearchProviderEnabled", "DefaultSearchProviderName",
+            "DefaultSearchProviderKeyword", "DefaultSearchProviderSearchURL"]))
+
+    def test_image_installs_it_where_chrome_for_testing_reads(self):
+        self.assertIn("COPY --chown=root:root chromium-policy.json "
+                      "/etc/opt/chrome_for_testing/policies/managed/fugal-bot.json", self.dockerfile)
+
+    def test_network_time_queries_disabled(self):
+        feats = [a for a in rc.CHROMIUM_ARGS if a.startswith("--disable-features=")]
+        self.assertEqual(len(feats), 1)
+        self.assertIn("NetworkTimeServiceQuerying", feats[0].split("=", 1)[1].split(","))
+        self.assertIn("DnsOverHttps", feats[0].split("=", 1)[1].split(","))
+
+
 if __name__ == "__main__":
     unittest.main()

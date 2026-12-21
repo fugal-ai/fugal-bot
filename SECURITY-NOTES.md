@@ -19,7 +19,13 @@ release; until it has, read those lines as the design, not as a result.
   calls home. Its only unprompted outbound traffic is the model endpoint
   (and Telegram when it is set). This is configuration. The test suite is
   meant to check it with a capture of the bot's own sockets while it is idle
-  (`scripts/idle-egress.py`; result pending Step 4).
+  (`scripts/idle-egress.py`; result pending Step 4). The desktop browser
+  (Chrome for Testing) gets a root-owned managed policy
+  (`bot/chromium-policy.json`: DNS over HTTPS off, DuckDuckGo as default
+  search) and `NetworkTimeServiceQuerying` among its disabled features: the
+  final Cathedral run measured that the `DnsOverHttps` feature switch alone
+  left DoH connections to Google and Cloudflare open, and that Google as
+  default search kept www.google.com open even on a blank page.
 - **Layer B: the container is the boundary.** The agent has a full shell and
   open internet for its browser, so it can always run programs of its own.
   Hermes settings and command deny rules are speed bumps against a model

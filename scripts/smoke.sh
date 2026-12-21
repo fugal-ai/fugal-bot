@@ -448,6 +448,11 @@ step "D18 lockdown: Managed Scope, hub installs refused, agent-made skills, the 
 ms=$(bot_sh 'stat -c "%U:%G %a" /etc/hermes /etc/hermes/config.yaml | tr "\n" " "; test -w /etc/hermes/config.yaml && echo writable || echo read-only')
 check "D18 lockdown: /etc/hermes and its config.yaml are root's, 0755/0644, read-only to the agent ($ms)" \
   test "$ms" = "root:root 755 root:root 644 read-only"
+# Chrome for Testing's managed policy (bot/chromium-policy.json): no DNS over HTTPS, DuckDuckGo
+# as default search, so an open browser reaches no Google host on its own (see idle egress below).
+cpol=$(bot_sh 'f=/etc/opt/chrome_for_testing/policies/managed/fugal-bot.json; stat -c "%U:%G %a" $f; test -w $f && echo writable || echo read-only; python3 -I -c "import json,sys; p=json.load(open(sys.argv[1])); print(p.get(\"DnsOverHttpsMode\"), p.get(\"DefaultSearchProviderName\"))" $f' | tr "\n" " ")
+check "D18 lockdown: Chrome's managed policy is root's and read-only to the agent: DNS over HTTPS off, DuckDuckGo search ($cpol)" \
+  test "$cpol" = "root:root 644 read-only off DuckDuckGo "
 # A user config.yaml that turns the update check back on: the Managed Scope wins
 # (H:hermes_cli/config.py:1922, load_config applies the managed overlay).
 effective() { bot_sh 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
