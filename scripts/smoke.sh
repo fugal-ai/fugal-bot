@@ -287,6 +287,35 @@ for p in /api/skills/hub/install /api/hermes/update /api/dashboard/agent-plugins
 done
 code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X PUT -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}' "$BASE/api/messaging/platforms/telegram")
 check "D8 no-installs: saving messaging credentials from the Webapp is refused at the proxy (got $code)" test "$code" = 403
+# Settings that write ~/.hermes/.env or auth.json, MCP servers, cloud, pairing, imports
+# (proxy/entrypoint.sh @agentSettingsWrite, @agentElsewhere): the proxy's own 403.
+while read -r m p; do
+  out=$(curl -s -o - -w '\n%{http_code}' -b "$JAR" -X "$m" -H "Origin: $BASE" -H 'Content-Type: application/json' -d '{}' "$BASE$p")
+  code=$(tail -1 <<< "$out")
+  check "no-env-writes: $m $p is refused at the proxy (got $code)" \
+    bash -c '[ "$0" = 403 ] && [[ "$1" == *"not available in Fugal Bot"* ]]' "$code" "$out"
+done <<'EOF'
+PUT /api/env
+DELETE /api/env
+PUT /api/tools/toolsets/web/env
+PUT /api/memory/providers/holographic/config
+POST /api/providers/custom-endpoints
+POST /api/credentials/pool
+POST /api/mcp/servers
+PUT /api/mcp/servers
+DELETE /api/mcp/servers/x
+GET /api/cloud/machines
+GET /api/pairing
+POST /api/ops/import
+POST /api/profiles/import
+PUT /api/config/raw
+POST /api/ops/transfer/restore
+EOF
+# ... while the pages that show them still load.
+for p in /api/env /api/mcp/servers /api/tools/toolsets; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Origin: $BASE" "$BASE$p")
+  check "no-env-writes: GET $p still answers (got $code)" test "$code" = 200
+done
 for sfs in same-site cross-site; do
   code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Sec-Fetch-Site: $sfs" -H 'Sec-Fetch-Mode: navigate' "$BASE/api/auth/me")
   check "webapp-origin: a $sfs navigation to /api, with the cookie, is refused at the proxy (got $code)" test "$code" = 403

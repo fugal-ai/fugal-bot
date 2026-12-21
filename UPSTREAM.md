@@ -49,7 +49,12 @@ contains no OpenClaw code.
 
 ### What we add (all outside upstream's code)
 
-Nothing in `/opt/hermes` is patched or deleted.
+Nothing in `/opt/hermes` is patched or deleted, with one exception: the
+Webapp's `apps/desktop/dist-webapp/index.html` gets one `<style>` block that
+hides the sidebar entries "Hermes Market" and "Connections"
+(`bot/webapp-hide-entries.py`; the build stops if the sidebar markup it
+relies on has changed, so check it on every Hermes bump).
+`HERMES_WEBAPP_DIST` names that bundle, so Hermes serves it as it is.
 
 Image layers (`bot/Dockerfile`):
 - Debian packages for the bot's desktop: Xvfb, Openbox, xterm, x11vnc,

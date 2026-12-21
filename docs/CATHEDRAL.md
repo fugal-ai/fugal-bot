@@ -430,7 +430,9 @@ Each bot moves on its own, through the controller's normal make-before-break
 recreate. Nothing in the controller changes.
 
 1. The old room (OpenClaw image) takes its backup, format 1. Keep that object:
-   it is the rollback point.
+   it is the rollback point. Copy it to a key the bucket's lifecycle rule
+   skips: the controller's rule deletes backups after 35 days
+   (`backup_lifecycle_days`), which a bot on Hermes for longer would outlive.
 2. The new room runs `volume-init` (which makes the sign-in token) and
    `restore.sh --force`. Format 1 is accepted and unpacked as it is.
 3. At the first start the entrypoint finds OpenClaw's data
@@ -452,10 +454,12 @@ recreate. Nothing in the controller changes.
 If the migrator fails, the bot does not start and its log says why; the old
 room's backup is untouched.
 
-**Rollback of one bot:** set its room bundle and `BOT_IMAGE` back to the last
-OpenClaw release and restore the format-1 backup kept in step 1. Anything done
-on Hermes since the switch is lost: the OpenClaw image refuses format 2. Tell
-the owner this before the switch. The last OpenClaw bundle and image stay on
+**Rollback of one bot:** a restore job back to the last OpenClaw release
+(room bundle and `BOT_IMAGE`) that names the format-1 backup kept in step 1 by
+its key. A plain recreate back to the OpenClaw bundle fails: it restores the
+format-2 backup the Hermes room wrote, and OpenClaw's `restore.sh` refuses
+format 2. Anything done on Hermes since the switch is lost. Tell the owner
+this before the switch. The last OpenClaw bundle and image stay on
 the controller's shelf until the switch is called done.
 
 ## Measured in rooms

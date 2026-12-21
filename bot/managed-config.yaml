@@ -7,7 +7,8 @@
 #
 # Every key is in Hermes v1.0.4's hermes_cli/config_defaults.py, or is read by Hermes with a default
 # (skills.creation_nudge_interval: agent/agent_init.py; auxiliary.background_review.max_input_tokens:
-# agent/background_review.py; telegram.unauthorized_dm_behavior: gateway/config_loader.py).
+# agent/background_review.py; telegram.unauthorized_dm_behavior: gateway/config_loader.py;
+# mcp_servers: tools/mcp/transport.py).
 # test_render_config.py checks this against the Hermes source when it is present.
 
 # --- nothing unasked: no setup wizard, no guest account, no updates, no installs, no calls home ---
@@ -26,6 +27,13 @@ web:
   extract_backend: "native"
   keyless_fallback: false
   keyless_rescue: false
+# No MCP servers at launch (a reviewed list comes later, by this file). A list here REPLACES the
+# user's map, so Hermes's merged config holds no servers: every reader takes a non-map as none
+# (H:tools/mcp/transport.py _load_mcp_config, H:hermes_cli/mcp_config.py _get_mcp_servers), and
+# save_config drops a pinned key from every write (H:hermes_cli/config.py
+# _strip_managed_keys_for_save), so the Webapp's settings saves cannot store one either.
+# ({} or null would not work: Hermes's deep merge keeps the user's map under those.)
+mcp_servers: []
 tools:
   connectors: {enabled: false}
   # Hermes hides rarely used tools behind its tool-search bridge. Its default list, without

@@ -29,6 +29,16 @@ after the switch reaches users:
    changed. It waits for the owner's yes on the legal text.
 5. **Retire the rollback shelf.** Once the switch is called done, remove the
    last OpenClaw bundle and image from the controller's shelf.
+6. **Next upgrade: one-click connectors from a reviewed list.** At launch the
+   bot runs no MCP server: `/etc/hermes/config.yaml` pins `mcp_servers` to an
+   empty list (Hermes then loads none from any config file and drops the key
+   from its own saves), the renderer removes `mcp_servers` from the bot's
+   config at every start, and the proxy refuses the Webapp's MCP and raw
+   config writes (`SECURITY-NOTES.md`). The upgrade is a short, reviewed list,
+   starting with GitHub, Notion and Google: each entry a pinned server or a
+   remote endpoint with its OAuth scopes written down, put into that Managed
+   Scope list per bot by config (the controller), never fetched from a
+   marketplace.
 
 ## Must-haves
 
@@ -41,7 +51,7 @@ Sizes: S = under a day, M = a few days, L = a week or more.
 | Persistent Linux computer, viewable and takeable | Done for one bot: shell, files, Chromium on a desktop, noVNC behind the password | Clipboard and file upload/download in the desktop page; resize; audio not needed | S |
 | Web chat + a phone channel | Web chat is Hermes's Webapp behind our gate, one sign-in. Telegram for allowlisted users only; the stand-in Bot API test is written, result pending Step 4 | Test with a real token; add a short "connect Telegram" page | S |
 | Routines: schedules and event triggers | Hermes schedules. The bot's watches and daily reports are no-agent jobs (no model call); other schedules need a tool-capable model | Surface run results in the chat; test with the hosted model | S |
-| Tool access: MCP and API connectors | Hermes supports MCP servers by config; none configured; installs and remote connectors are blocked | Curated, reviewed connector list added by config, not marketplace | M |
+| Tool access: MCP and API connectors | Hermes supports MCP servers by config; none configured; the Webapp's MCP pages, installs and remote connectors are blocked at the proxy | Curated, reviewed one-click list (GitHub, Notion, Google first) added by config, not marketplace; see "Next" item 6 | M |
 | Approvals for consequential actions | Hermes has shell approvals (`EXEC_MODE=ask`); off by default here. The seeded house rules tell the agent to ask before messages to others, posts, purchases and deletions: an instruction to the model, not an enforced gate | Default to `ask` for public demos; enforced approvals for outbound messages and purchases | M |
 | Secrets path the model never sees | Done for the model key only: it lives in the `modelproxy` service, which adds it to each request; the agent has a placeholder (checked by the smoke test). Not done: the Telegram token is still in the agent container's environment; per-site logins | Give the Telegram token the same treatment; per-site logins via a vault and a "secure form" that fills the browser without the model seeing values | L |
 | Model endpoint setting + usage metering | Endpoint setting done (`MODEL_*`). The model proxy counts tokens per UTC day and in total and enforces hard caps in tokens or dollars (`BUDGET_*`); when a cap is reached the user is told why and the next message works as soon as it is raised (`docs/MODELPROXY.md`). For many bots on one upstream account the same program runs as a central gateway. No usage page yet | A usage page behind the password gate; billing | S |

@@ -11,6 +11,8 @@
 //   D18 webapp-chat         a message sent from the page gets an assistant reply
 //   D18 webapp-stale-cookie   the same with stale Hermes session cookies in the browser
 //   D18 desktop             /desktop/ shows the bot's screen with no password prompt
+//   webapp-sidebar          the sidebar shows, without "Hermes Market" and "Connections"
+//                           (bot/webapp-hide-entries.py)
 // With UI_SSO=1 (the gate runs with GATE_SSO=on) the same checks run the way a
 // hosted bot is used: signed in by a one-time token, inside a frame on the page
 // of another origin of the same site, over HTTPS (scripts/sso-edge.Caddyfile is
@@ -116,6 +118,24 @@ async function webappChecks(page, view, label) {
   if (!v.splash && v.composerFree) pass(`D18 webapp-no-onboarding: ${label}: no first-run wizard; the composer takes input`);
   else fail(`D18 webapp-no-onboarding: ${label}: something covers the chat (splash ${v.splash}, composer free ${v.composerFree})`);
   return v.composer && v.composerFree;
+}
+
+// The sidebar without the two entries the image hides (bot/webapp-hide-entries.py, same selectors).
+async function sidebarCheck(view) {
+  const s = await view.evaluate(() => {
+    const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const rows = [...document.querySelectorAll('nav[data-slot="global-nav"] button.portal-nav-row')];
+    return {
+      rows: rows.filter(shown).map((b) => b.getAttribute("aria-label")),
+      market: rows.some((b) => b.getAttribute("aria-label") === "Hermes Market" && shown(b)),
+      connections: rows.some((b) => b.getAttribute("data-nav-spot") === "capabilities" && shown(b)),
+      style: !!document.querySelector('style[data-fugal-bot="hide-entries"]'),
+    };
+  }).catch((e) => ({ error: e.message }));
+  console.log(`      sidebar: ${JSON.stringify(s)}`);
+  if (s.rows && s.rows.length > 0 && s.style && !s.market && !s.connections) {
+    pass("webapp-sidebar: the sidebar shows, without Hermes Market and Connections");
+  } else fail(`webapp-sidebar: ${s.error || (s.rows && s.rows.length ? `Hermes Market shown ${s.market}, Connections shown ${s.connections}, style block ${s.style}` : "no sidebar rows found")}`);
 }
 
 // Send a message from the page; wait for a new assistant message that stops changing.
@@ -312,6 +332,7 @@ async function main() {
       await Promise.all([page.waitForNavigation({ waitUntil: "domcontentloaded" }), page.click('button[type="submit"]')]);
     }
     const usable = await webappChecks(page, view, "first open");
+    if (usable) await sidebarCheck(view);
     if (usable) {
       const reply = await chatRoundTrip(page, view, MESSAGE);
       console.log(`      reply in the page: ${JSON.stringify(reply.slice(0, 200))}`);

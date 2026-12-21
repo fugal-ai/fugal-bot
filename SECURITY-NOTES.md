@@ -60,6 +60,10 @@ another managed folder: that is why it counts as layer A, not B.
 | Agents scheduling more agents from a schedule | `cron.allow_agent_scheduling: false` | Stops a scheduled run from creating more schedules unattended |
 | Commands that would widen the agent's powers | `approvals.deny` globs: skill and plugin installs, `hermes update`, `hermes setup`, `hermes config set`, Managed Scope overrides, pip or uv into Hermes's environment | Blocked in every approval mode, also with approvals off; a speed bump (layer A) |
 | The Webapp's install, update and setup buttons | The proxy answers 403 on the Webapp routes that install or update code (skill hub, plugin and connector catalogs, Hermes's updater, local model runtimes and downloads, tool and memory-provider installers) and on its messaging setup pages, which write credentials into `~/.hermes/.env` | No setting of ours refuses all of them inside Hermes; the bot runs only the code in its image, and its credentials come from the controller (layer A) |
+| The Webapp's settings that save keys | The proxy answers 403 on writes (PUT, POST, PATCH, DELETE) to the settings that save into `~/.hermes/.env` or `auth.json`: API keys, a tool set's keys, a memory provider's settings, custom model endpoints, provider sign-ins, the credential pool. Reading them stays open, so the pages render | Both files are moved aside at the next start (below), so a key saved there would vanish after a restart; the bot's keys come only from the controller (layer A) |
+| No MCP servers | `mcp_servers: []` in the Managed Scope: the list replaces the user's map, so Hermes loads no server from any config file, and its own saves drop the key. The renderer also removes `mcp_servers` from the bot's config at every start. The proxy answers 403 on every write to the Webapp's MCP routes and its raw config editor | An MCP server's command can fetch and run outside code (`npx`, `uvx`). A reviewed list of connectors, added by config, is the planned replacement (`NEXT.md`) |
+| Cloud machines, DM pairing, imports, gateway restarts, debug uploads | 403 for every method on the Webapp's Nous cloud routes, its DM pairing routes, its backup, transfer and profile imports, Hermes's own gateway restart, start, stop, drain and backend move, and its debug report upload | The bot uses no Nous cloud; DM pairing is off; an import would replace config, memory and keys outside the controller's restore; Hermes's own restart starts a gateway outside supervisord, without `start-hermes.sh`; the debug upload sends logs, chat content included, to Nous (layer A) |
+| Two sidebar entries | One style rule built into the image hides "Hermes Market" and "Connections" in the Webapp's sidebar | Cosmetic: their actions are refused anyway, so the entries would only show errors. The 403s above are what enforce |
 | Toolsets that cannot work here | `agent.disabled_toolsets: [computer_use, tts, image_gen, video_gen, kanban, connections]` | Fewer tools offered, fewer prompt tokens on every call |
 <!-- H:approval/floors.py:1-8, :30-37 (deny globs run before mode off / yolo) -->
 <!-- H:hermes_cli/config_defaults.py:1733 (allow_lazy_installs), :2353 (lsp install_strategy), :2629 (nous.guest), :2261 (profile_build), :1697 (adopt_external_logins), :2456 (bot_desktop.auto_start) -->
@@ -324,7 +328,9 @@ agent, or a model that is prompt-injected, can call its own web chat and
 API, with every power the owner has there, without the gate. This is
 accepted: it is the owner's own agent, and it gains nothing it could not
 already do with its shell. The boundary is the container (layer B), not
-the token. The token opens only this bot, and from outside only through
+the token. **So the proxy's refusals (section 1) shape the owner's web UI;
+they do not hold against the agent**, which can call the same Webapp routes
+directly with its token. The token opens only this bot, and from outside only through
 the gate. Hermes also keeps its own browser credential in
 `~/.hermes/webapp/session-token` (made again at every start); it is not our
 token, the proxy never sends it, and backups leave it out.
