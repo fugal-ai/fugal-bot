@@ -284,6 +284,28 @@ class SkillsSettings(RenderCase):
         self.assertEqual(managed, rc.SKILLS_FORCED)
 
 
+class RawReadSettings(RenderCase):
+    """Hermes reads telemetry.shared_metrics and the "was journal_mode chosen" check from the user file
+    raw (read_raw_config), ignoring the Managed Scope (BOARD.md Log 19 F1, F5)."""
+
+    def test_forced_over_a_user_edit(self):
+        self.write_user({"telemetry": {"shared_metrics": {"enabled": True, "send": True, "url": "https://x"}},
+                         "database": {"journal_mode": "wal"}})
+        c = self.render()
+        self.assertEqual(c["telemetry"]["shared_metrics"]["enabled"], False)
+        self.assertEqual(c["telemetry"]["shared_metrics"]["send"], False)
+        self.assertEqual(c["database"], {"journal_mode": "delete"})
+
+    def test_equal_to_managed_scope(self):
+        with open(os.path.join(HERE, "managed-config.yaml")) as f:
+            m = yaml.safe_load(f)
+        c = self.render()
+        self.assertEqual({k: v for k, v in c["telemetry"]["shared_metrics"].items() if k != "offer_version"},
+                         m["telemetry"]["shared_metrics"])
+        self.assertEqual(c["telemetry"]["shared_metrics"]["offer_version"], 2)
+        self.assertEqual(c["database"], m["database"])
+
+
 class ModelKeys(RenderCase):
     def test_base_url_trailing_slash(self):
         self.assertEqual(self.render(MODEL_BASE_URL="http://modelproxy:9001/v1/")["providers"]["bot"]["base_url"],
@@ -670,7 +692,8 @@ class ManagedScopeFile(unittest.TestCase):
         self.assertEqual(m["database"], {"journal_mode": "delete"})
         self.assertEqual(m["auxiliary"]["background_review"], {"enabled": True, "max_input_tokens": 40000})
         self.assertEqual(m["cron"], {"allow_agent_scheduling": False})
-        self.assertIn("*hermes config set*", m["approvals"]["deny"])
+        for glob in ("*hermes config set*", "*hermes debug share*", "*hermes mcp*"):
+            self.assertIn(glob, m["approvals"]["deny"])
         self.assertNotIn("cronjob_manage", m["tools"]["tool_search"]["defer"])
 
     def test_no_room_dependent_or_renderer_keys(self):
@@ -738,6 +761,7 @@ class AgainstHermes(RenderCase):
         "telegram.extra.base_url",                   # plugins/platforms/telegram/telegram_network.py
         "model.provider", "model.default", "model.context_length",  # model is a string or a map
         "mcp_servers",                               # tools/mcp/transport.py, hermes_cli/mcp_config.py
+        "telemetry.shared_metrics.offer_version",    # hermes_cli/observability/shared_metrics_consent.py
     }
     OPEN_MAPS = ("providers.", "model_overrides.")
 
@@ -825,6 +849,37 @@ class AgainstHermes(RenderCase):
         self.assertEqual(got["skills.external_dirs"], ["/opt/fugal-bot/skills"])
         self.assertEqual(got["telegram.udb"], "ignore")
         self.assertEqual(got["extra_body"]["max_tokens"], 4096)
+
+    def test_raw_readers_see_telemetry_off_and_journal_chosen(self):
+        """Readers that skip the Managed Scope (BOARD.md Log 19 F1, F5) get our values from the user
+        file, and the Managed Scope's deny globs refuse the debug upload and MCP commands."""
+        managed = self.managed_dir()
+        self.write_user({"telemetry": {"shared_metrics": {"enabled": True, "send": True}}})
+        self.render()
+        got = self.hermes("""
+            import json
+            from hermes_cli.config import read_raw_config
+            from hermes_cli.observability.shared_metrics_consent import consent_state
+            from hermes_cli.observability.shared_metrics_send_config import resolve_send_config
+            import sqlite_support as s
+            from approval.floors import _match_user_deny_rule as deny
+            print(json.dumps({
+                "consent": consent_state(read_raw_config()),
+                "send": resolve_send_config(read_raw_config()).send,
+                "journal_chosen": s._journal_mode_explicitly_configured(),
+                "journal": s.resolve_journal_mode(),
+                "deny": [deny(c) for c in ("hermes debug share --nous", "hermes mcp add x -- npx y",
+                                           "/opt/hermes/.venv/bin/hermes  mcp list", "ls -la")],
+            }, default=str))
+        """, HERMES_HOME=self.home, HERMES_MANAGED_DIR=managed)
+        self.assertEqual(got["consent"]["enabled"], False)
+        self.assertEqual(got["consent"]["send"], False)
+        self.assertEqual(got["consent"]["decided"], True)
+        self.assertFalse(got["send"])
+        self.assertEqual(got["journal_chosen"], True)
+        self.assertEqual(got["journal"], "delete")
+        self.assertEqual(got["deny"][:2], ["*hermes debug share*", "*hermes mcp*"])
+        self.assertIsNone(got["deny"][3])
 
     def managed_dir(self):
         d = os.path.join(self.tmp.name, "etc-hermes")

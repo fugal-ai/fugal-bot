@@ -126,3 +126,7 @@ approvals:
     - "*HERMES_MANAGED_DIR*"
     - "*/opt/hermes/.venv/bin/pip*"
     - "*uv pip install*--python*/opt/hermes*"
+    # A debug report uploads logs (chat content included) to Nous; MCP servers are not available
+    # (the Webapp's routes for both are refused by the proxy).
+    - "*hermes debug share*"
+    - "*hermes mcp*"

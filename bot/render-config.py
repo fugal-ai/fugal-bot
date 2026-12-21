@@ -543,6 +543,14 @@ def build(env, current: dict, applied: dict, chromium_file: str):
         # only in /etc/hermes/config.yaml the bittensor skill was not offered and inline_shell /
         # project_discovery were Hermes's defaults). Same values as managed-config.yaml (DESIGN D9).
         "skills": dict(SKILLS_FORCED),
+        # Same bug class, same values as managed-config.yaml: every shared-metrics reader in Hermes
+        # reads this file raw (H:hermes_cli/observability/shared_metrics_consent.py:79,
+        # shared_metrics_install_run.py:114, shared_metrics_engagement.py:151, ...), and so does the
+        # check whether database.journal_mode was chosen (H:sqlite_support.py:234-247).
+        # offer_version settles the answer as "No thanks" (H:.../shared_metrics_consent.py
+        # consent_state: an answer without it reads undecided and the Webapp offers it again).
+        "telemetry": {"shared_metrics": {"enabled": False, "send": False, "offer_version": 2}},
+        "database": {"journal_mode": "delete"},
     }
     if tz:
         forced["timezone"] = tz
