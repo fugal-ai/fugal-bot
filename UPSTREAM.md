@@ -30,8 +30,14 @@ allowlist, and its own memory and skills that it improves from use.
 published, read the GitHub security advisories of `NousResearch/hermes-agent`
 and the release notes since `v1.0.4`, and record the result here:
 
-- Read on: _(fill at release: date)_. Result: _(fill at release: none affecting
-  v1.0.4, or the advisory ids and what was done)_.
+- Read on: 2026-12-21 (UTC). Result: none affecting v1.0.4 (commit
+  `3158e0779a`). The repository lists 4 published advisories and the GitHub
+  Advisory Database 13 for the `hermes-agent` package; every affected range
+  ends at 1.0.0 or earlier. The two newest are fixed in releases before v1.0.4:
+  GHSA-jhq9-2fj9-wjvq (affects up to 1.0.0, fixed in 1.0.1) and
+  GHSA-rfch-f32v-386j (affects up to 0.23.3, fixed in 0.23.4); the fix
+  commits of both are ancestors of `3158e0779a`. The release notes of v1.0.5
+  to v1.0.8 name no security fix.
 
 Hermes also carries its own catalog of supply-chain advisories for the
 packages it installs, and warns at start if an affected package is present.
