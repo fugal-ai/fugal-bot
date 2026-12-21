@@ -607,24 +607,40 @@ print(signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode())' "${1:
   check "a same-site request that is not a navigation is refused (got $code)" test "$code" = 403
 
   step "hosted mode, real browser: the bot in a frame on the site's page, over HTTPS (one model request)"
-  if [ "$UI_NET" = host ]; then
-  # The stand-in site needs its own host names (network aliases), which the
-  # host network cannot give: this part cannot be measured here.
-  bad "hosted mode, real browser: NOT RUN on the host network (scripts/hosted-test.sh covers it; or set SMOKE_UI_NETWORK to a bridge network)"
-  else
-  # The stand-in for the site and for what ends TLS in front of the bot.
+  # The stand-in for the site and for what ends TLS in front of the bot
+  # (scripts/sso-edge.Caddyfile), and the browser. On a bridge network the
+  # site's host names are network aliases of the edge. On the host network
+  # (compose.cathedral.yaml, a room) the edge listens on 127.0.0.1:8443 only
+  # and the browser's /etc/hosts points the four names there.
   SSO_EDGE="${PROJECT}-sso-edge"
   PROXY_IMG=$(envval PROXY_IMAGE); PROXY_IMG=${PROXY_IMG:-fugal-bot-proxy:stage0}   # same default as compose.yaml
+  EDGE_NAMES=(fugal.test b-smoke.fugal.test other.fugal.test evil.test)
+  EDGE_CADDYFILE=$(cat scripts/sso-edge.Caddyfile)
+  EDGE_NET=(); UI_HOSTS=()
+  if [ "$UI_NET" = host ]; then
+    EDGE_CADDYFILE=$(sed 's/^\tskip_install_trust$/&\n\tdefault_bind 127.0.0.1/' <<< "$EDGE_CADDYFILE")
+    for n in "${EDGE_NAMES[@]}"; do UI_HOSTS+=(--add-host "$n:127.0.0.1"); done
+    EDGE_NET=(--network host)
+  else
+    EDGE_NET=(--network "$UI_NET")
+    for n in "${EDGE_NAMES[@]}"; do EDGE_NET+=(--network-alias "$n"); done
+  fi
   docker rm -f "$SSO_EDGE" >/dev/null 2>&1
-  EDGE_CADDYFILE=$(cat scripts/sso-edge.Caddyfile) SSO_UPSTREAM="${UI_BASE#http://}" \
-    docker run -d --name "$SSO_EDGE" --network "$UI_NET" --network-alias fugal.test --network-alias b-smoke.fugal.test \
-    --network-alias other.fugal.test --network-alias evil.test --memory 128m --cap-drop ALL --security-opt no-new-privileges \
+  edge_ok=1
+  if [ "$UI_NET" = host ] && ! grep -q 'default_bind 127.0.0.1' <<< "$EDGE_CADDYFILE"; then
+    edge_ok=0; bad "hosted mode, real browser: NOT RUN: could not limit the stand-in site to 127.0.0.1 (scripts/sso-edge.Caddyfile changed?)"
+  elif [ "$UI_NET" = host ] && (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then
+    edge_ok=0; bad "hosted mode, real browser: NOT RUN: 127.0.0.1:8443, the stand-in site's port, is already in use on this host"
+  fi
+  if [ "$edge_ok" = 1 ]; then
+  EDGE_CADDYFILE=$EDGE_CADDYFILE SSO_UPSTREAM="${UI_BASE#http://}" \
+    docker run -d --name "$SSO_EDGE" "${EDGE_NET[@]}" --memory 128m --cap-drop ALL --security-opt no-new-privileges \
     --read-only --tmpfs /tmp -e XDG_DATA_HOME=/tmp/data -e XDG_CONFIG_HOME=/tmp/config -e EDGE_CADDYFILE -e SSO_UPSTREAM \
     --entrypoint /bin/sh "$PROXY_IMG" -c 'printf "%s\n" "$EDGE_CADDYFILE" > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile' >/dev/null
   uiout=$(ACCESS_PASSWORD="$SSO_PW" GATE_BOT_ID="$SSO_BOT" UI_BASE="$UI_BASE" UI_SSO=1 UI_SSO_SITE="$SSO_SITE" UI_SSO_BOT="$SSO_BOT_URL" \
     UI_SSO_SIBLING=https://other.fugal.test:8443 UI_SSO_STRANGER=https://evil.test:8443 \
     UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="$UI_EXPECT" \
-    timeout 480 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
+    timeout 480 docker run --rm -i --network "$UI_NET" "${UI_HOSTS[@]}" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
     -e ACCESS_PASSWORD -e GATE_BOT_ID -e UI_BASE -e UI_SSO -e UI_SSO_SITE -e UI_SSO_BOT -e UI_SSO_SIBLING -e UI_SSO_STRANGER -e UI_MESSAGE -e UI_EXPECT \
     --entrypoint node "$UI_IMG" --input-type=module - < scripts/ui-check.mjs 2>&1)
   echo "$uiout" | grep -v "^PASS\|^FAIL"
