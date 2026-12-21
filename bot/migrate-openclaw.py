@@ -680,6 +680,71 @@ def carry_seed_state():
         write_atomic(new, json.dumps({"version": 1, "files": keep}) + "\n")
 
 
+# The desktop browser's logins: OpenClaw kept one Chromium profile at
+# ~/.openclaw/browser/<name>/user-data (default name "openclaw", read from the 2026.11.6 release
+# image in the Step 4 room); Hermes's is the fixed browser.user_data_dir ~/.hermes/browser-profile
+# (render-config.py). Copied without caches and runtime lock files; the source is never touched
+# (it goes to the archive with the rest of ~/.openclaw). Hermes's Chromium (158) is newer than
+# OpenClaw's (156): Chromium upgrades an older profile in place. On Linux without a keyring both
+# encrypt cookies with the same built-in key, so the logins stay readable.
+BROWSER_PROFILE = os.path.join(HERMES_HOME, "browser-profile")
+BROWSER_SKIP_NAMES = {"Cache", "Code Cache", "GPUCache", "GPUPersistentCache", "DawnWebGPUCache", "DawnGraphiteCache",
+                      "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "component_crx_cache",
+                      "extensions_crx_cache", "OptimizationGuideModelsManifest", "optimization_guide_model_store",
+                      "Safe Browsing", "Crashpad", "CacheStorage", "ScriptCache", "DevToolsActivePort", "lockfile"}
+BROWSER_SKIP_PREFIXES = ("Singleton", "BrowserMetrics", ".org.chromium.")
+
+
+def openclaw_browser_profile():
+    """OpenClaw's profile directory, or None: the default one, else the most recently used."""
+    root = os.path.join(OPENCLAW, "browser")
+    default = os.path.join(root, "openclaw", "user-data")
+    if os.path.isdir(default) and not os.path.islink(default):
+        return default
+    found = []
+    try:
+        for name in os.listdir(root):
+            d = os.path.join(root, name, "user-data")
+            if os.path.isdir(d) and not os.path.islink(d):
+                found.append((os.path.getmtime(d), d))
+    except OSError:
+        return None
+    return max(found)[1] if found else None
+
+
+def migrate_browser_profile(report):
+    """Copy OpenClaw's Chromium profile (logins, cookies, settings) to Hermes's. Never fatal."""
+    src = openclaw_browser_profile()
+    if src is None:
+        report["browser_profile"] = "none"
+        return
+    if os.path.isdir(BROWSER_PROFILE) and os.listdir(BROWSER_PROFILE):
+        report["browser_profile"] = "kept the existing Hermes profile"
+        log("browser profile: Hermes already has one; OpenClaw's stays in the archive")
+        return
+
+    def skip(_dir, names):
+        return [n for n in names if n in BROWSER_SKIP_NAMES or n.startswith(BROWSER_SKIP_PREFIXES)]
+
+    tmp = BROWSER_PROFILE + ".migrating"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        # symlinks=True: a link is copied as a link, never followed out of the profile.
+        shutil.copytree(src, tmp, symlinks=True, ignore=skip)
+        os.chmod(tmp, 0o700)
+        if os.path.isdir(BROWSER_PROFILE):
+            os.rmdir(BROWSER_PROFILE)   # empty (checked above)
+        os.replace(tmp, BROWSER_PROFILE)
+    except (OSError, shutil.Error) as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        log(f"browser profile not carried over ({e.__class__.__name__}); the browser starts with a fresh one")
+        report["browser_profile"] = f"skipped: {e.__class__.__name__}"
+        return
+    rel = os.path.relpath(src, HOME)
+    report["browser_profile"] = f"copied from ~/{rel}"
+    log(f"browser profile: copied from ~/{rel} (logins and cookies; caches left out)")
+
+
 def tz_from_user(text):
     m = re.search(r"Time zone:\s*`?([A-Za-z_]+/[A-Za-z0-9_+/-]+|UTC)`?", text or "")
     return m.group(1) if m else None
@@ -716,6 +781,11 @@ def main():
     except Exception as e:
         report["old_chats"] = f"skipped: {e.__class__.__name__}: {e}"
     carry_seed_state()
+    try:
+        migrate_browser_profile(report)
+    except Exception as e:   # never block the start on the browser
+        log(f"browser profile not carried over ({e.__class__.__name__}: {e})")
+        report["browser_profile"] = f"skipped: {e.__class__.__name__}"
 
     archive = unique(os.path.join(HOME, f".openclaw-archive-{today}"))
     report["archive"] = "~/" + os.path.basename(archive)

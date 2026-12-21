@@ -287,6 +287,38 @@ class Migrate(unittest.TestCase):
         self.assertIn("2 files", m["old_chats"])
         self.assertIn("IDENTITY.md edited", m["soul"])
 
+    def test_browser_logins_are_carried_over_without_caches_or_locks(self):
+        f = self.typical()
+        ud = ".openclaw/browser/openclaw/user-data"
+        f.write(f"{ud}/Local State", '{"profile": {"info_cache": {"Default": {}}}}')
+        f.write(f"{ud}/Default/Cookies", "cookie-db")
+        f.write(f"{ud}/Default/Login Data", "logins")
+        f.write(f"{ud}/Default/Cache/Cache_Data/data_0", "x" * 64)
+        f.write(f"{ud}/Default/Service Worker/CacheStorage/abc", "cached")
+        f.write(f"{ud}/Default/Service Worker/Database/CURRENT", "sw")
+        f.write(f"{ud}/GrShaderCache/x", "shader")
+        f.write(f"{ud}/DevToolsActivePort", "9222")
+        os.symlink("bot-1234", f.path(f"{ud}/SingletonLock"))
+        os.symlink("/etc/passwd", f.path(f"{ud}/Default/escape"))
+        r = self.ok(f.run())
+        self.assertIn("browser profile: copied", r.stderr + r.stdout)
+        bp = ".hermes/browser-profile"
+        for kept in ("Local State", "Default/Cookies", "Default/Login Data", "Default/Service Worker/Database/CURRENT"):
+            self.assertTrue(f.exists(f"{bp}/{kept}"), kept)
+        for gone in ("Default/Cache", "Default/Service Worker/CacheStorage", "GrShaderCache", "DevToolsActivePort",
+                     "SingletonLock"):
+            self.assertFalse(os.path.lexists(f.path(f"{bp}/{gone}")), gone)
+        self.assertTrue(os.path.islink(f.path(f"{bp}/Default/escape")))     # copied as a link, never followed
+        self.assertEqual(f.read(f".openclaw-archive-{DATE}/browser/openclaw/user-data/Default/Cookies"), "cookie-db")
+        self.assertEqual(oct(os.stat(f.path(bp)).st_mode & 0o777), "0o700")
+
+    def test_an_existing_hermes_browser_profile_is_not_replaced(self):
+        f = self.typical()
+        f.write(".openclaw/browser/openclaw/user-data/Default/Cookies", "old")
+        f.write(".hermes/browser-profile/Default/Cookies", "new")
+        self.ok(f.run())
+        self.assertEqual(f.read(".hermes/browser-profile/Default/Cookies"), "new")
+
     def test_second_start_is_a_no_op(self):
         f = self.typical()
         self.ok(f.run())
