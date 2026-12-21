@@ -366,7 +366,7 @@ def first_conversation(ask, system, tools, results):
             return text(f"SCRIPTED-BRAIN NOT SCHEDULED{plain}: {added[:300]}")
         return text(f"Scheduled: the SN70 champion watch every 6 hours ({zone}); it tells you when the top "
                     "miner changes. Ask me to change or stop it.")
-    if re.match(r"(?i)^run the (daily briefing|hotkey watch) now", said):
+    if re.match(r"(?i)^run the (daily briefing|hotkey watch|champion watch) now", said):
         jid = JOB_ID.search(said)
         if step == 0 and jid:
             return cron(tools, {"action": "run", "job_id": jid.group(0)}, "run")
