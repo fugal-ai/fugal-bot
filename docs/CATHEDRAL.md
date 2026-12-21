@@ -124,8 +124,8 @@ files, the four lines of `images.env` and your own settings in `.env` are
 enough (`scripts/hosted-test.sh` starts a bot from exactly that).
 
 **Starting: never `up --wait`.** In real rooms a start of the earlier
-(OpenClaw) image took between 276 and 621 seconds; Hermes's start in a room
-is measured in the rehearsal ("Measured in rooms" below). When a start takes
+(OpenClaw) image took between 276 and 621 seconds; Hermes's start time in a
+room has not been measured separately yet, so allow the same. When a start takes
 more than about 6 minutes Docker reports the
 bot as `unhealthy` for a while before it turns `healthy` by itself (the
 health check of the images published up to 2026-11-22 allows a 300-second
@@ -200,8 +200,10 @@ The file must be readable by uid 1000, the bot's user. `restore.sh` refuses a da
 unless it is given `--force`. While the identity is in the room, Cathedral's
 operator can read it.
 
-Not yet run: this release's `backup.sh` and `restore.sh` (format 2, and
-format 1 from OpenClaw releases) anywhere; results pending Step 4. Also not
+Run in Cathedral rooms (gVisor, `sealed-4x8`, 2026-12-21): this release's
+hot and cold backups, a restore into an empty data directory, and a format-1
+backup from the last OpenClaw release restored and migrated (all checks
+passed; see "Measured in rooms"). Their times were not recorded. Not
 measured in a real room: scratch space: a hot
 backup writes about twice the data's size under `/tmp` inside the bot's
 container, which is on the room's own disk, not on `/workspace`.
@@ -283,10 +285,15 @@ What the profile does:
   The commands, their input, output and exit codes are in "Controller
   contract" below.
 
-**Hermes release: test results pending Step 4.** `scripts/smoke.sh` and
-`scripts/hosted-test.sh` have been rewritten for Hermes and have not yet run
-against this release. Until they have, nothing on this page about the Hermes
-bot counts as tested.
+**Hermes release: tested in Cathedral rooms** (gVisor, `sealed-4x8`,
+2026-12-21, images built in the room, scripted model). `scripts/smoke.sh`
+passed with 238 checks and no failure. `scripts/hosted-test.sh` (sign-in by
+one-time token, the bot framed on a stand-in site over HTTPS, chat, desktop,
+hot and cold backup, the data directory deleted, restore, start, Telegram,
+the upgrade from OpenClaw) had one failing check in each of two runs. In the
+second, a message sent from the framed Webapp after a reload with stale
+cookies never reached the agent; the same check passed in the other runs.
+That one is open.
 
 Tested with the earlier (OpenClaw) release, on the same gate, proxy and
 compose layout: the three files together with Compose 2.33.0 and dummy values
@@ -299,8 +306,8 @@ restore, start). A named tunnel was run in a real room by hand with the same
 command minus `--metrics` (it connects under gVisor with `--protocol http2`;
 the token was not found on the metrics port). **Not run:** this overlay's
 `tunnel` service itself (it needs a real Cloudflare token; only its
-definition is checked), and the sign-in, `backup` and `restore` in a real
-room.
+definition is checked). The sign-in, `backup` and `restore` have since run
+in a real room with the Hermes release (above).
 
 ## Controller contract
 
@@ -426,8 +433,12 @@ lives only in `.env`.
 
 ## Moving a bot from OpenClaw to Hermes
 
-Each bot moves on its own, through the controller's normal make-before-break
-recreate. Nothing in the controller changes.
+Each bot moves on its own, through the controller's normal recreate. Nothing
+in the controller changes. The recreate prepares the new room while the old
+one still serves, but from the old room's `down` until the new bot is healthy
+the bot is offline: the old room stops and takes its backup first, then the
+new room restores and starts. A failed first start therefore means an outage
+until the bot is rolled back (below). Rehearse on a test bot first.
 
 1. The old room (OpenClaw image) takes its backup, format 1. Keep that object:
    it is the rollback point. Copy it to a key the bucket's lifecycle rule
@@ -464,10 +475,27 @@ the controller's shelf until the switch is called done.
 
 ## Measured in rooms
 
-**Hermes (this release):** _to fill from the Step 4 rehearsal: image size
-compressed and unpacked, pull time, `up -d` to healthy, memory idle and with
-the browser open against `BOT_MEM_LIMIT`, hot and cold backup times, restore
-and first-start migration time._
+**Hermes (this release)**, measured on 2026-12-21 in `sealed-4x8` rooms
+under gVisor, with images built in the room:
+
+- **Build.** An early bot image (Hermes plus the desktop and the search
+  library) was 3.6 GB and took about 25 minutes to build cold in a room. The
+  four release images together took about 50 minutes. Most of the time is
+  package installation and layer export under gVisor, so release images are
+  built in CI and pulled into rooms.
+- **Memory.** The early image used 0.66 GiB idle and 1.47 GiB with Chromium
+  open (cgroup usage; gVisor exposes no peak). Sampled every 5 s through the
+  full test suites, the release image peaked at 690 to 725 MB against a
+  2,560 MiB limit and at 683 MB against 4 GiB, with no OOM kill and no
+  restart.
+- **Databases.** Hermes sees the bind-mounted home as a cross-VM filesystem
+  and does not use WAL there; the bot sets the rollback journal explicitly,
+  so a backup never meets a `-wal` file.
+- **Room limit.** After about three hours of container churn a room ran out
+  of kernel keys and could start no new container. Keep one room to two full
+  test suites.
+- **Not measured yet:** pull time, `up -d` to healthy, backup, restore and
+  first-start migration times.
 
 The numbers below were measured with the earlier OpenClaw image (2026-11-23,
 `sealed-4x8`, published images). They are kept because the room, the desktop
@@ -482,8 +510,8 @@ and the controller's steps are the same; the agent's own times are not.
   159 s, `up` 38 s, healthy 88 s) took 5 min 35 s in all.
 - **Memory.** The earlier bot container used 1.65 GB idle, 2.3 to 3.0 GB
   with its browser open and peaked at 3.33 GB during a browser check, against
-  the 4 GB limit (`BOT_MEM_LIMIT=4g`). Do not lower the limit before the
-  rehearsal has measured Hermes.
+  the 4 GB limit (`BOT_MEM_LIMIT=4g`). Hermes measured lower (above), but
+  only in test suites; lower the limit only after watching real use.
 - **Desktop in a browser tab.** Through a Cloudflare tunnel an idle
   `/desktop/` connection was closed after 125 s. The desktop bridge sends a
   websocket ping every 30 s (`websockify --heartbeat=30`), which kept an idle
@@ -524,7 +552,8 @@ and the controller's steps are the same; the agent's own times are not.
   (all services in one shared network namespace on an ordinary Docker host,
   `scripts/loopback-test.compose.yaml`), including the model proxy on
   `127.0.0.1:9001`, and the quick tunnel on the default layout. With Hermes:
-  pending Step 4.
-- Not yet confirmed in a real room: the bot image build under gVisor,
+  not run yet.
+- Seen working in a real room with Hermes: the bot image build under gVisor
+  and the agent's visible Chromium on the desktop. Not yet confirmed:
   `DATA_DIR` bind mounts on `/workspace` (Cathedral reports that they work for
-  data and SQLite), the cold-start time, and Chromium under gVisor.
+  data and SQLite) and the cold-start time.
