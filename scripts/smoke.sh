@@ -423,15 +423,13 @@ print(json.dumps([c.get(\"updates\", {}).get(\"check\"), c.get(\"nous\", {}).get
                   c.get(\"web\", {}).get(\"search_backend\"), c.get(\"auxiliary\", {}).get(\"background_review\", {}).get(\"enabled\")]))
 " 2>/dev/null | tail -1'; }
 bot_sh 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
-import os
-from ruamel.yaml import YAML
-y = YAML(typ=\"safe\")
+import os, hermes_yaml
 p = os.path.join(os.environ[\"HERMES_HOME\"], \"config.yaml\")
-c = y.load(open(p)) or {}
+c = hermes_yaml.safe_load(open(p)) or {}
 c.setdefault(\"updates\", {})[\"check\"] = True
 c.setdefault(\"nous\", {})[\"guest\"] = True
 tmp = p + \".smoke\"
-y.dump(c, open(tmp, \"w\"))
+open(tmp, \"w\").write(hermes_yaml.safe_dump(c))
 os.replace(tmp, p)
 os.chmod(p, 0o600)
 "' 2>&1 | tail -2

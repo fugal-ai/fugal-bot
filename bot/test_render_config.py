@@ -29,15 +29,30 @@ except ImportError:  # the image: Hermes's venv carries ruamel.yaml only (no PyY
         from ruamel.yaml.error import YAMLError  # noqa: N815
 
         @staticmethod
-        def safe_load(stream):
+        def _yaml():
+            # YAML 1.1 rules, as PyYAML and Hermes itself (H:hermes_yaml.py _Yaml11Resolver): a
+            # string like "off" or "yes" is quoted on output and read back as a string; ruamel's
+            # default 1.2 rules would write approvals.mode: off unquoted, which Hermes reads as false.
             from ruamel.yaml import YAML
-            return YAML(typ="safe", pure=True).load(stream)
+            from ruamel.yaml.resolver import VersionedResolver
+
+            class _Yaml11Resolver(VersionedResolver):
+                @property
+                def processing_version(self):
+                    return (1, 1)
+
+            y = YAML(typ="safe", pure=True)
+            y.Resolver = _Yaml11Resolver
+            return y
+
+        @staticmethod
+        def safe_load(stream):
+            return _RuamelSafeYaml._yaml().load(stream)
 
         @staticmethod
         def safe_dump(data, stream=None, sort_keys=True, allow_unicode=False, default_flow_style=False, **_):
             import io
-            from ruamel.yaml import YAML
-            y = YAML(typ="safe", pure=True)
+            y = _RuamelSafeYaml._yaml()
             y.default_flow_style = default_flow_style
             y.allow_unicode = allow_unicode
             y.sort_base_mapping_type_on_output = sort_keys
