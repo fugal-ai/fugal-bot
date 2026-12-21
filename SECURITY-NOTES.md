@@ -5,79 +5,164 @@ the host can read everything** described below. The sealed stage (a TDX or
 SEV-SNP confidential VM) is meant to change that; this package is shaped for
 it, but provides none of that protection yet.
 
-## 1. What we removed or disabled from OpenClaw, and how
+The agent is Hermes Agent v1.0.4 (`UPSTREAM.md`). Earlier releases ran
+OpenClaw; where this file describes a change from that, the earlier
+behaviour is addressed in this release.
 
-OpenClaw has had many security advisories in 2026 and a marketplace (ClawHub)
-that was used to distribute malicious skills. We keep the built-in tools
-(shell, files, browser, memory, scheduler) and switch off everything that
-fetches or runs third-party code or calls home.
+## 1. Two layers: what Hermes is told, and what holds if it misbehaves
 
-| What | How | Where |
+- **Layer A: Hermes does nothing unasked.** No installs, no self-update, no
+  calls home. Its only unprompted outbound traffic is the model endpoint
+  (and Telegram when it is set). This is configuration, and the test suite
+  checks it with a capture of the bot's outbound traffic while it is idle.
+- **Layer B: the container is the boundary.** The agent has a full shell and
+  open internet for its browser, so it can always run programs of its own.
+  Hermes settings and command deny rules are speed bumps against a model
+  that misbehaves, not the boundary. What holds is the same as before: a
+  root-owned install (`/opt/hermes`, `/etc/hermes`, `/opt/fugal-bot`), no
+  Linux capabilities, no root, gVisor in rooms, and no secret worth stealing
+  inside (the model key lives only in the model proxy, which also holds the
+  allowance cap).
+
+### What is locked, and how
+
+The locks live in Hermes's **Managed Scope**, `/etc/hermes/config.yaml`,
+owned by root with mode 0644 in the image. Hermes merges it over the user's
+own config leaf by leaf, so a managed value always wins and the agent (uid
+1000) cannot edit the file. Hermes enforces this only through file
+permissions, and a process the agent starts itself could point Hermes at
+another managed folder: that is why it counts as layer A, not B.
+<!-- H:hermes_cli/managed_scope.py:1-7 (filesystem permissions only), :54-69 (HERMES_MANAGED_DIR), :183-200 (deep merge per leaf) -->
+
+| What | Setting | Why |
 |---|---|---|
-| ClawHub marketplace skill | file deleted from the image (`/app/skills/clawhub`) | `bot/Dockerfile` |
-| ClawHub registry access | `OPENCLAW_CLAWHUB_URL=http://127.0.0.1:9/disabled` (unreachable) | `bot/Dockerfile` |
-| Installing skills or plugins (ClawHub, uploads, git or local paths, skill dependency installers, plugin install/update) | `security.installPolicy.enabled: true` for `skill` and `plugin` with **no** policy command, which upstream documents as "installs are blocked" | `bot/render-config.mjs` |
-| Uploaded skill archives | `skills.install.allowUploadedArchives: false` | same |
-| Bundled skills (prompt packs that drive third-party CLIs) | `skills.allowBundled: []` (an empty list disables all bundled skills). The one skill that is on is ours: a read-only Bittensor reference in the image (`/opt/fugal-bot/skills`, `skills.load.extraDirs`), plain text, no commands of its own beyond `grep`/`sed` reads of its files | same |
-| Self-written skills from conversations | `skills.workshop.autonomous.mode: "off"` | same |
-| Update checks, auto-update, update-outcome reports | `update.checkOnStart: false`, `update.auto.enabled: false`, `OPENCLAW_NO_AUTO_UPDATE=1` | `render-config.mjs`, `bot/Dockerfile` |
-| Telemetry and install counting | `telemetry.enabled: false`, `DO_NOT_TRACK=1`, `OPENCLAW_TELEMETRY_ENDPOINT` unreachable | same |
-| Bonjour/mDNS discovery | `OPENCLAW_DISABLE_BONJOUR=1` | `bot/Dockerfile` |
-| Tailscale exposure | `gateway.tailscale.mode: "off"` | `render-config.mjs` |
-| Control UI extras that fetch the internet | `controlUi.communityInvite: false`, `controlUi.automaticallyFetchFavicons: false` | same |
-| Gateway's own token/password auth | replaced by `trusted-proxy` mode: only our proxy, at one fixed address, may assert the user, and only as `owner` | same |
-| Telegram groups | `groupPolicy: "disabled"`; DMs need pairing approval or an allowlist | same |
-| Telegram owner | only the numeric ids of `TELEGRAM_ALLOWED_USER_IDS`, as `commands.ownerAllowFrom: ["telegram:<id>"]` (matches that Telegram user only; rewritten at every start, removed when Telegram is off or in pairing mode); a paired sender is never the owner | same |
-| Tools that cannot work here (paired devices, voice and meeting capture, publishing to GitHub, the plugin installer, self-written skills, portals) | `tools.deny` (16 names; `TOOLS_DENY` changes the list) | same |
-| Background model calls, when `BACKGROUND_MODEL_USE=off` | `plugins.entries.memory-core.config.dreaming.enabled: false`; OpenClaw then removes its "Memory Dreaming Promotion" job | same |
+| First-open setup wizard, profile interview | `onboarding: {run: false, profile_build: "off"}` | The wizard asks for API keys and writes them to disk; the bot's model is set by us |
+| Nous free-tier guest account | `nous: {guest: false, keepalive_interval_seconds: 0}` | No account is set up, no keepalive calls |
+| Update checks, auto-update, pre-update snapshots | `updates: {check: false, pre_update_backup: "off"}` | The image is pinned; updates come as a new image |
+| Plugin update checks and auto-apply | `plugins: {auto_update_check_hours: 0, auto_apply: false}` | No plugin code arrives after the build |
+| Packages installed on first use | `security.allow_lazy_installs: false` | Hermes would otherwise install optional packages from PyPI when a feature first needs them |
+| Secret redaction in output | `security.redact_secrets: true` | Keys that show up in tool output are masked |
+| Language servers installed on demand | `lsp: {enabled: false, install_strategy: "off"}` | Would install npm, pip or Go packages on first code edit |
+| Web search and page reading through third parties | `web: {search_backend: "ddgs", extract_backend: "native", keyless_fallback: false, keyless_rescue: false}` | Search goes to DuckDuckGo directly (one party, queries only); pages are fetched by the bot itself. No hosted scraping service sees the user's queries or URLs |
+| Remote connectors | `tools.connectors.enabled: false` | Connector accounts go through Nous's tool gateway |
+| Model catalogs fetched from the internet | `model_catalog.enabled: false`, `models_dev.url` pointed at an unreachable local address | The bot has one model, set by us |
+| Shared metrics, health export | `telemetry.shared_metrics: {enabled: false, send: false}`, `monitoring.gateway_health_export.enabled: false` | No telemetry |
+| Importing logins of other tools | `auth.adopt_external_logins: false` | No credentials from elsewhere on the machine |
+| Password-manager logins | `vault: {onepassword: {enabled: false}, bitwarden: {enabled: false}}` | None are used |
+| Hermes's own screen server | `bot_desktop.auto_start: false` | The bot already has its desktop (Xvfb + noVNC) |
+| Webapp sign-in | `dashboard.session_token_auth.enabled: true`; OAuth and basic auth empty | Only the deployment token opens the Webapp; see "The sign-in token" |
+| Self-learning (on; see below) | `skills`, `curator`, `memory`, `auxiliary.background_review` | First-party learning on, third-party skills off |
+| Agents scheduling more agents from a schedule | `cron.allow_agent_scheduling: false` | Stops a scheduled run from creating more schedules unattended |
+| Commands that would widen the agent's powers | `approvals.deny` globs: skill and plugin installs, `hermes update`, `hermes setup`, `hermes config set`, Managed Scope overrides, pip or uv into Hermes's environment | Blocked in every approval mode, also with approvals off; a speed bump (layer A) |
+| Toolsets that cannot work here | `agent.disabled_toolsets: [computer_use, tts, image_gen, video_gen, kanban, connections]` | Fewer tools offered, fewer prompt tokens on every call |
+<!-- H:approval/floors.py:1-8, :30-37 (deny globs run before mode off / yolo) -->
+<!-- H:hermes_cli/config_defaults.py:1733 (allow_lazy_installs), :2353 (lsp install_strategy), :2629 (nous.guest), :2261 (profile_build), :1697 (adopt_external_logins), :2456 (bot_desktop.auto_start) -->
 
-The config renderer runs at every start and forces these keys back, so a
-change made in the web UI or by the agent does not survive a restart. It is
-not a hard boundary while the bot runs: the agent runs as the same user that
-owns the config file (see section 2).
+`hermes config set` is blocked because it writes secrets into
+`~/.hermes/.env`. The renderer never writes a secret, and a start-time check
+and a test fail if `~/.hermes/.env` or `auth.json` holds a key.
 
-Not removed (still in the image, inactive unless configured): about 88 bundled
-plugins (channels, providers, tools) that ship with the upstream image. They
-are first-party code, not marketplace downloads. Reducing them to an
-allowlist (`plugins.allow`) is a follow-up; it needs a test pass because some
-core features are implemented as bundled plugins.
+**Not removed:** nothing in `/opt/hermes` is deleted. The image still holds
+Hermes's skill-hub and plugin commands, its bundled plugins, and the
+developer tools upstream ships: Node and npm, git, gcc and the Docker client.
+With a full shell and internet the agent could fetch such tools anyway
+(layer B). No Docker socket is mounted, so the Docker client can reach
+nothing.
+<!-- H:Dockerfile:80-82 (gcc, git, docker-cli), :219-224 (node, npm) -->
+
+### Self-learning (on)
+
+Hermes improves itself from use: it keeps memory files
+(`~/.hermes/memories/`) and can write skills, and after some turns it reviews
+the conversation in the background to decide what to save. This is on.
+
+- Skills the agent writes go to `~/.hermes/skills/`. Our own Bittensor skill
+  is in `/opt/fugal-bot/skills`, root-owned and read-only.
+- Every skill the agent writes is security-scanned
+  (`skills.guard_agent_created: true`) and recorded in a change ledger with
+  before and after copies, capped at 5 MB, so a bad change can be rolled
+  back (`skills.ledger: true`). Hermes itself says the scan mostly catches
+  risky wording, because the agent could run the same code in its shell;
+  it is a speed bump.
+  <!-- H:hermes_cli/config_defaults.py:1411-1434 -->
+- Skills are never loaded from a project folder or from the hub, and never
+  run shell snippets embedded in their text (`project_discovery: false`,
+  `inline_shell: false`).
+- The curator only marks and archives unused agent-made skills; it makes no
+  model call (`curator.consolidate: false`).
+  <!-- H:hermes_cli/config_defaults.py:1441-1448 -->
+- The background review spends the bot's own allowance. It runs only after
+  the user's own turns, never for a schedule or a sub-agent, and each review
+  is capped at 40,000 input tokens (`auxiliary.background_review.max_input_tokens`).
+  <!-- H:agent/review_signals.py:42-50 (skipped for cron and delegated children), H:hermes_cli/config_defaults.py:781-786 -->
+- What the agent saves is text a model wrote from a conversation. A page
+  that tries to steer the agent could also try to get itself remembered.
+  The owner can read and edit the memory files and skills.
+
+### Schedules cost nothing unless they need the model
+
+The bot's watches and daily reports run as Hermes **no-agent** jobs: a script
+in `~/.hermes/scripts/` runs `taoq` on schedule, and its output is sent as it
+is. No model call is made; empty output sends nothing. Only the weekly
+research brief is a model job.
+<!-- H:tools/cronjob_tools.py:704-712 -->
+
+### Telegram
+
+- The token is read from the environment by Hermes and never written to a
+  file by us.
+- Only the numeric ids in `TELEGRAM_ALLOWED_USER_IDS` may talk to the bot.
+  With an allowlist set, Hermes ignores everyone else and offers no pairing
+  code.
+  <!-- H:gateway/authz_mixin.py:967-1000: with an allowlist the default for unknown DMs is "ignore"; without one it is "pair" -->
 
 ## 2. What the agent can reach
 
-The agent (OpenClaw gateway), its shell, its files and its browser all run in
-one container, `bot`, as the unprivileged user `node` (uid 1000).
+The agent (`hermes gateway run`), its shell, its files and its browser all
+run in one container, `bot`, as the unprivileged user `node` (uid 1000).
 
 - **Files**: the container's file system, writable only where uid 1000 may
-  write: its home `/home/node` (the persistent volume: workspace, sessions,
-  memory, browser profile, OpenClaw config) and `/tmp`. Nothing from the host
-  is mounted. No Docker socket.
+  write: its home `/home/node` (the persistent volume: workspace, Hermes's
+  state in `~/.hermes`, the browser profile) and `/tmp`. Hermes's own file
+  tools also refuse writes outside those two
+  (`HERMES_WRITE_SAFE_ROOT=/home/node:/tmp`). Nothing from the host is
+  mounted, except the sign-in token, read-only (see "The sign-in token").
+  No Docker socket.
 - **Secrets inside the container**: the Telegram token (if set) is in the
-  gateway's environment. The agent's shell runs as the same user, so **a
-  model that decides to (or is prompt-injected to) read it can**. It is never
-  written to disk by us (the config holds a `{source:"env"}` reference).
-  The **model API key is not in this container**; see "The model key" below.
+  agent's environment, and the sign-in token is readable by uid 1000. The
+  agent's shell runs as the same user, so **a model that decides to (or is
+  prompt-injected to) read them can**. Neither is written into the bot's
+  home by us. The **model API key is not in this container**; see "The
+  model key" below.
 - **Processes and privileges**: all Linux capabilities dropped,
-  `no-new-privileges`, no root, 1024 pids, memory limit 2.5 GiB, 2 CPUs.
-  Chromium runs with `--no-sandbox` (its own sandbox needs user namespaces we
-  do not grant); the container is the boundary.
+  `no-new-privileges`, no root, 1024 pids, a memory limit (`BOT_MEM_LIMIT`),
+  2 CPUs. Chromium runs with `--no-sandbox` (Hermes adds it by itself inside
+  a container; its own sandbox needs user namespaces we do not grant); the
+  container is the boundary.
+  <!-- H:browser/launcher.py:41, :171 -->
 - **Network, outbound**: unrestricted. The browser and shell can reach the
   internet. They can also reach anything the host network can reach,
-  including services on the host (via the Docker bridge gateway) and the
-  host's LAN. OpenClaw's browser tool blocks private-network addresses by
-  default (`ssrfPolicy`), but the shell does not. (`host.docker.internal`,
-  for a model server on the host, is now only added to the model proxy.)
+  including services on the host and the host's LAN. Hermes's page reader
+  (`web_extract`) refuses private-network addresses
+  (`security.allow_private_urls: false`); the local browser and the shell do
+  not.
+  <!-- H:hermes_cli/config_defaults.py:1707 ("not local/sidecar Chromium") -->
 - **The screen (VNC)**: x11vnc listens on 127.0.0.1:5900 inside the bot
   container only and requires a VNC password (VncAuth), generated at first
   start into `~/.vnc/password.txt` (mode 600, on the volume, never logged).
-  OpenClaw's Desktop panel reads it from that file; the `/desktop/` page
-  receives it in the URL fragment, which browsers do not send to servers, so
-  it does not appear in proxy logs. Anyone past the access password can view
-  and control the screen, by design. VNC passwords are limited to 8
-  characters and VncAuth is weak; the real protection is that the port is
-  loopback-only and the pages sit behind the access password.
-- **Network, inbound**: none to the bot directly. The bot's ports (gateway
-  18789, noVNC 6080) are only on the internal `front` network shared with the
-  proxy. The only published port is the proxy's.
+  The `/desktop/` page receives it in the URL fragment, which browsers do
+  not send to servers, so it does not appear in proxy logs. Anyone past the
+  access password can view and control the screen, by design. VNC passwords
+  are limited to 8 characters and VncAuth is weak; the real protection is
+  that the port is loopback-only and the pages sit behind the access
+  password.
+- **Network, inbound**: none to the bot directly. The Webapp (9120), the
+  agent API (8642) and noVNC (6080) listen on one specific address: the
+  bot's address on the internal `front` network, or `127.0.0.1` in the
+  all-host-network layout. **Never on all interfaces**: bound to `0.0.0.0`,
+  Hermes accepts every `Host` and `Origin` and its own origin check does
+  nothing. The only published port is the proxy's.
+  <!-- H:hermes_cli/web_server_boundary.py:169-172 -->
 - **Other containers**: the gate has no network except to the proxy (internal
   network, no egress). The optional tunnel only talks to the proxy and
   Cloudflare. The model proxy talks to the bot (internal network) and to the
@@ -168,21 +253,57 @@ given the gateway's address and a per-bot token instead of a provider key:
   a bot can overshoot by the cost of the calls it has in progress (at most
   `MODELPROXY_TENANT_CONCURRENCY`, default 4).
 
+
 **All-host-network layout (`compose.cathedral.yaml`)**: on hosts without
 container NAT, every service shares the host's network namespace and listens
-on `127.0.0.1` only. The gateway then has to accept the proxy's identity
-header from `127.0.0.1` (`allowLoopback`), which means any process in that
-namespace, including the agent's own shell, could present it. In practice the
-agent already runs inside the gateway with the same rights; the change matters
-if anything else runs on that host. The rate limiter also trusts the
-`Cf-Connecting-Ip` header from loopback (the tunnel), so a local process could
-spread its attempts over fake addresses; the global limit still applies.
+on `127.0.0.1` only, the Webapp and the agent API included. Any process in
+that namespace, the agent's own shell included, can then call them; the
+agent could already do so with its own token (see below), so this widens
+access only if anything else runs on that host. The rate limiter also
+trusts the `Cf-Connecting-Ip` header from loopback (the tunnel), so a local
+process could spread its attempts over fake addresses; the global limit
+still applies.
 
 Access control: every request through the proxy needs a valid session cookie
 from the password gate, including the desktop and its WebSocket, and the
 OpenAI-compatible API. Failed logins: 5 per client address per 15 minutes, 50
-in total per 15 minutes. The browser `Origin` is checked at the proxy (must
-equal the address the browser is talking to) and again by the gateway.
+in total per 15 minutes. The proxy refuses (403) any request whose `Origin`
+is set and is not the address the browser is talking to, and Hermes checks
+`Host` and `Origin` again against the one public origin it is given
+(`CONTROL_UI_ORIGIN`).
+
+### The sign-in token
+
+The owner signs in once, at our gate. Hermes's Webapp has its own sign-in,
+which must not ask a second time. So the proxy proves the request to Hermes
+with a deployment token:
+
+- `volume-init` makes one random token per data directory (32 bytes,
+  URL-safe base64, 43 characters). It is written outside the bot's home:
+  one copy for the proxy (owned by the proxy's user, mode 0400) and one for
+  the bot, mounted read-only into the bot container. It is never in `.env`,
+  never in the bot's home, never in a backup. A restored or new data
+  directory gets a new token.
+- The bot's entrypoint hands it to Hermes as its Webapp session token and
+  its API key, in the process environment only. It is never printed.
+- The proxy reads it into its own config in memory-backed `/tmp`, never
+  logs it, and adds it to every request it forwards to the Webapp and the
+  agent API. It first removes any credentials the browser sent for Hermes
+  (authorization headers and cookies), so the browser can neither replace
+  the token nor needs to know it. Hermes's Webapp then opens with no second
+  sign-in.
+- The Webapp's own sockets use one-use tickets that the page asks for over
+  the same authenticated path; the token never appears in an address.
+  <!-- H:hermes_cli/web_routers/webapp.py:1-5, :162-220 -->
+- The agent API (`/v1/*`) is routed only when `ENABLE_OPENAI_API` is not
+  `false`; otherwise the proxy answers 404. Its `/health` answers without
+  the token, so the health check needs no secret.
+  <!-- H:gateway/platforms/api_server.py:2211-2213 -->
+
+The agent can read the bot's copy of the token. That gives it nothing new:
+it is the owner's own agent reaching its own web chat, the same trust the
+earlier loopback sign-in gave. The token opens only this bot, and only from
+inside the bot's network or through the gate.
 
 ### Hosted mode: sign-in by one-time token (`GATE_SSO=on`)
 
@@ -224,8 +345,8 @@ For a bot that a site runs for its owner and shows in a frame on its own page
   closed.
 - The proxy sends `Content-Security-Policy: frame-ancestors 'self'
   <GATE_PARENT_ORIGIN>` on every reply, rewrites the agent's own
-  `frame-ancestors 'none'` to the same, and removes its `X-Frame-Options:
-  DENY`. So that one origin may frame the bot and no other can.
+  `frame-ancestors 'none'` to the same, and removes any `X-Frame-Options`
+  header. So that one origin may frame the bot and no other can.
 
 **Replay and gate restarts.** The list of used tokens is in the gate's
 memory. A restart of the gate forgets it, so a token that was used just
@@ -294,7 +415,8 @@ namespace the agent shares.
   lets it use up the failed-attempt limit for any address. In hosted mode
   this locks nobody out (see above); with the password gate it can.
 - It can ask the gate whether a cookie is valid, which gains it nothing: it
-  already reaches the gateway directly on loopback, with the owner's rights.
+  already reaches its own web chat and API on loopback, with the owner's
+  rights (it can read the sign-in token; see "The sign-in token").
 - If the gate's process is ever down, the agent can bind `127.0.0.1:9000`
   itself and answer the proxy in the gate's place. It would then receive the
   tokens and cookies that browsers send, and could let anyone in. That gives
@@ -318,25 +440,34 @@ namespace the agent shares.
 
 - **The host sees everything**: the volume (conversations, memory, files,
   browser cookies and logins), the environment (model key, Telegram token,
-  access password), process memory, the screen. Disks are not encrypted by us.
+  access password), the sign-in token, process memory, the screen. Disks are
+  not encrypted by us.
 - **The model endpoint sees every prompt**: the whole conversation, tool
   results, and page contents the agent reads go to `MODEL_BASE_URL`. Chutes'
   `-TEE` models run in TDX with confidential GPUs, but this package does not
   verify their attestation, so that is the provider's claim, not a check we
   make.
+- **DuckDuckGo sees the agent's search queries** (not the pages it reads,
+  which the bot fetches itself). The search library is unofficial and can
+  stop working or be rate-limited; the agent then uses its browser.
 - **Telegram sees every Telegram message** (bot chats are not end-to-end
   encrypted). Telegram's bot developer terms also apply.
 - **Cloudflare sees all traffic** when the optional quick tunnel is on (TLS
   ends at Cloudflare).
 - **Plain HTTP** on 127.0.0.1 in local mode; on a public address use
   `PUBLIC_HOSTNAME` (automatic HTTPS) or the tunnel.
-- **No approvals by default** (`EXEC_MODE=full`): the agent runs shell commands
-  without asking. `EXEC_MODE=ask` turns on OpenClaw's approval flow.
+- **No approvals by default** (`EXEC_MODE=full`): the agent runs shell
+  commands without asking, and may edit its own instruction files (`AGENTS.md`,
+  `SOUL.md`), which the first conversation needs. `EXEC_MODE=ask` turns on
+  Hermes's approval flow (manual approval; schedules and API calls that would
+  need an approval are refused). The deny rules of section 1 hold in every
+  mode.
 - **Prompt injection**: any web page or message the agent reads can try to
   steer it. With full shell access and unrestricted egress, a successful
   injection can exfiltrate whatever the bot can read (see section 2): the
-  conversations, files, browser logins and the Telegram token, but not the
-  model key. It can also spend the inference allowance, up to the budget.
+  conversations, files, memory, browser logins and the Telegram token, but
+  not the model key. It can also spend the inference allowance, up to the
+  budget, and it can try to get itself saved into memory or a skill.
 - **One shared password**, no accounts, no 2FA; the session cookie lasts 7
   days (`SESSION_HOURS`).
 - **Hosted mode trusts the site completely.** Whoever holds the bot's
@@ -348,19 +479,17 @@ namespace the agent shares.
   in `bot/Dockerfile` come from the live Debian mirror at build time (not
   pinned to a snapshot), and we use upstream's release image rather than our
   own source build (see `UPSTREAM.md`).
-- **Background model use**: OpenClaw's memory plugin schedules a "dreaming"
-  (memory consolidation) job; with a paid model this spends tokens without a
-  user message. It goes through the model proxy like every other call, so it
-  is counted and a budget bounds it. `BACKGROUND_MODEL_USE=off` switches it
-  off (it was the only job v2026.11.6 schedules by itself; the smoke test
-  checks that none is left). Schedules the user or the agent creates still
-  run and still spend.
+- **Background model use**: the self-learning review (section 1) spends the
+  bot's allowance after the user's own turns, up to 40,000 input tokens per
+  review. Hermes schedules no model job of its own. Schedules the user or
+  the agent creates as model jobs still run and still spend; the bot's
+  watches and daily reports do not (no-agent jobs).
 - **The house rules are instructions, not controls.** With `SEED_WORKSPACE=1`
   the agent's `AGENTS.md` tells it to ask before sending messages to others,
   posting, buying or deleting, and never to handle wallet secrets. A model
-  can ignore or be talked out of instructions. OpenClaw enforces approval
-  only for shell commands (`EXEC_MODE=ask`); it has no approval gate for what
-  the agent does in its browser.
+  can ignore or be talked out of instructions. Hermes enforces approval for
+  shell commands (`EXEC_MODE=ask`); it has no approval gate for what the
+  agent does in its browser.
 - **The Telegram token is still in the agent container** (its environment),
   readable by the agent. Only the model key has been moved out.
 
@@ -373,7 +502,8 @@ key in `BACKUP_AGE_RECIPIENT`, and uploads it to a presigned URL.
 What a backup contains:
 
 - everything that makes the bot this bot: conversations, memory files, the
-  workspace, schedules, OpenClaw's config, pairing approvals;
+  workspace, schedules, agent-made skills, Hermes's config and session
+  databases;
 - the browser profile: **cookies and saved logins of every site the bot is
   signed in to**, history, site storage;
 - anything the agent or the user saved in the home directory, which can
@@ -382,8 +512,9 @@ What a backup contains:
 What it does not contain: the model API key or the per-bot gateway token
 (they are in the model proxy's environment), the access password, the
 Telegram token, the tunnel token (all environment only), the model proxy's
-usage counters, the proxy's TLS state, browser and package caches, logs, and
-the VNC password.
+usage counters, the proxy's TLS state, the sign-in token (kept outside the
+bot's home, `volume-init` makes it again), browser and package caches, logs,
+and the VNC password.
 
 Who can read one:
 
@@ -424,8 +555,9 @@ What encryption to a public key does not give:
   principle read that file while the upload runs. The URL lets its holder
   write one object (that bot's backup), nothing else; keep its lifetime
   short. A cold backup has no agent running.
-- **A hot backup is not one instant.** OpenClaw snapshots each of its
-  databases consistently, but the config, the databases and the plain files
+- **A hot backup is not one instant.** Each of Hermes's SQLite databases is
+  copied consistently (SQLite's own backup call), but the databases and the
+  plain files
   are captured one after another, and the browser's own databases are copied
   as they are while the browser may be writing. A cold backup, taken with
   the bot stopped, has neither limit.
@@ -453,10 +585,10 @@ port, secrets only from the environment, digest-pinned images. Still needed:
 4. **Egress allowlist**: no outbound calls except the model endpoint, the chat
    platform (api.telegram.org), Let's Encrypt, and what the user's tasks need;
    enforced by a network policy or an egress proxy, not by the agent.
-5. **Reproducible images**: rebuild OpenClaw from its pinned commit, pin Debian
+5. **Reproducible images**: rebuild Hermes from its pinned commit, pin Debian
    packages to a snapshot date, publish the image digests, so the measured
    compose hash means something to a third party.
 6. **Remove dev conveniences**: drop `host.docker.internal` (now only on the
-   model proxy), keep
-   `ENABLE_OPENAI_API` off unless needed, and make the config read-only to the
-   agent (separate users for gateway and shell).
+   model proxy), keep `ENABLE_OPENAI_API` off unless needed, and make the
+   agent's config read-only to the agent (separate users for Hermes and the
+   shell).
