@@ -363,7 +363,9 @@ fi
 UI_EXPECT=; [ "$BRAIN" = scripted ] && UI_EXPECT="Hello from the scripted test model."
 BOT_IMG=$(envval BOT_IMAGE); BOT_IMG=${BOT_IMG:-fugal-bot-bot:stage0}   # same default as compose.yaml
 UI_IMG=${UI_IMAGE:-fugal-bot-ui-runner:test}
-docker build -q -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
+# UI_BUILD_NETWORK=host in a Cathedral room: only the host network reaches the internet there
+# (the runner image downloads playwright-core while it builds).
+docker build -q --network "${UI_BUILD_NETWORK:-default}" -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
 uiout=$(ACCESS_PASSWORD="$PW" UI_BASE="$UI_BASE" UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="$UI_EXPECT" \
   timeout 600 docker run --rm -i --network "$UI_NET" --memory 1g --cap-drop ALL --security-opt no-new-privileges \
   -e ACCESS_PASSWORD -e UI_BASE -e UI_MESSAGE -e UI_EXPECT --entrypoint node "$UI_IMG" --input-type=module - \

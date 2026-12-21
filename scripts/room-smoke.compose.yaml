@@ -4,7 +4,7 @@
 # route to the model proxy's host-network namespace there), and the model proxy drops the
 # smoke overlay's internal network. Use with SMOKE_BRAIN_URL=http://127.0.0.1:11500/v1:
 #
-#   DATA_DIR=/work/smoke SMOKE_BRAIN_URL=http://127.0.0.1:11500/v1 \
+#   DATA_DIR=/work/smoke SMOKE_BRAIN_URL=http://127.0.0.1:11500/v1 UI_BUILD_NETWORK=host \
 #   SMOKE_COMPOSE_FILES=compose.yaml:compose.cathedral.yaml:scripts/smoke.compose.yaml:scripts/room-smoke.compose.yaml \
 #   scripts/smoke.sh --fresh
 services:

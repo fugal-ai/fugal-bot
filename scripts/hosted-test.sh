@@ -508,7 +508,9 @@ EDGE_CADDYFILE=$(cat scripts/sso-edge.Caddyfile) SSO_UPSTREAM="netns:$PORT" \
   --network-alias other.fugal.test --network-alias evil.test --memory 128m --cap-drop ALL --security-opt no-new-privileges \
   --read-only --tmpfs /tmp -e XDG_DATA_HOME=/tmp/data -e XDG_CONFIG_HOME=/tmp/config -e EDGE_CADDYFILE -e SSO_UPSTREAM \
   --entrypoint /bin/sh "$PROXY_IMG" -c 'printf "%s\n" "$EDGE_CADDYFILE" > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile' >/dev/null
-docker build -q -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
+# UI_BUILD_NETWORK=host in a Cathedral room: only the host network reaches the internet there
+# (the runner image downloads playwright-core while it builds).
+docker build -q --network "${UI_BUILD_NETWORK:-default}" -t "$UI_IMG" --build-arg BOT_IMAGE="$BOT_IMG" scripts/ui-runner >/dev/null || bad "the browser runner image did not build (scripts/ui-runner)"
 uiout=$(ACCESS_PASSWORD="$GATE_PW" GATE_BOT_ID="$BOT_ID" UI_BASE="http://netns:$PORT" UI_SSO=1 UI_SSO_SITE="$SITE" UI_SSO_BOT="$BOT_URL" \
   UI_SSO_SIBLING=https://other.fugal.test:8443 UI_SSO_STRANGER=https://evil.test:8443 \
   UI_MESSAGE="Hello! Please reply with one short sentence." UI_EXPECT="Hello from the scripted test model." \
