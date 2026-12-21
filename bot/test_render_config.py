@@ -917,6 +917,44 @@ class AgainstHermes(RenderCase):
                     "HERMES_WRITE_SAFE_ROOT": "/home/node:/tmp", "HERMES_BUNDLED_SKILLS": "/opt/fugal-bot/no-bundled-skills",
                     "GATEWAY_ALLOWED_USERS": "", "backend": "file"})
 
+    def test_telegram_owner_list_in_hermes_authz(self):
+        """Who Hermes's gateway lets in on Telegram, judged by its own authorization code with the
+        environment start-hermes.sh gives it (BOARD.md Step 4: the check read TELEGRAM_ALLOWED_USERS
+        from the wrong process). The list comes from FUGAL_TELEGRAM_OWNER_IDS through the Managed
+        Scope (telegram.allow_from and /etc/hermes/.env); an empty list lets nobody in."""
+        managed = self.managed_dir()
+        self.render(TELEGRAM_BOT_TOKEN="123456:AAAbbbcccdddeeefff")
+        code = """
+            import json, os
+            from pathlib import Path
+            from hermes_cli.env_loader import load_hermes_dotenv
+            load_hermes_dotenv(hermes_home=Path(os.environ["HERMES_HOME"]))
+            from gateway.config import load_gateway_config, Platform
+            from gateway.run import GatewayRunner
+            from gateway.session import SessionSource
+            from plugins.platforms.telegram.adapter import TelegramAdapter
+            cfg = load_gateway_config()
+            tg = cfg.platforms[Platform.TELEGRAM]
+            adapter = object.__new__(TelegramAdapter)
+            adapter.platform, adapter.config = Platform.TELEGRAM, tg
+            runner = object.__new__(GatewayRunner)
+            runner.pairing_store, runner.config, runner.adapters = None, cfg, {Platform.TELEGRAM: adapter}
+            def ok(uid, chat_type="dm"):
+                return runner._is_user_authorized(SessionSource(
+                    platform=Platform.TELEGRAM, user_id=uid, chat_id=uid, user_name="t", chat_type=chat_type))
+            print(json.dumps({"env": os.environ.get("TELEGRAM_ALLOWED_USERS"), "allow_from": tg.extra.get("allow_from"),
+                              "owner": ok("424242"), "stranger": ok("555001"), "group": ok("555001", "group")}))
+        """
+        for owner in ("424242", ""):
+            with self.subTest(owner=owner):
+                env = {"HERMES_HOME": self.home, "HERMES_MANAGED_DIR": managed, "FUGAL_TELEGRAM_OWNER_IDS": owner,
+                       "TELEGRAM_BOT_TOKEN": "123456:AAAbbbcccdddeeefff"}
+                if owner:   # as start-hermes.sh exports it
+                    env["TELEGRAM_ALLOWED_USERS"] = owner
+                got = self.hermes(code, **env)
+                self.assertEqual(got, {"env": owner, "allow_from": owner, "owner": bool(owner),
+                                       "stranger": False, "group": False})
+
     def test_no_mcp_server_reaches_hermes(self):
         """MCP servers: Hermes's own saves (the Webapp's PUT /api/config merges over the file,
         PUT /api/config/raw replaces it) drop the key the Managed Scope pins, and one written into

@@ -241,8 +241,16 @@ c = hermes_yaml.safe_load(open(os.path.join(os.environ[\"HERMES_HOME\"], \"confi
 print(json.dumps(eval(sys.argv[1], {\"c\": c}), separators=(\",\", \":\")))
 " "$0"' "$1" 2>&1 | tail -1; }
 # agent_env <NAME>: that variable in the running agent's own environment (supervisord's
-# program, not `docker exec`), or empty.
-agent_env() { dc exec -T bot sh -c 'p=$(pgrep -u 1000 -f "hermes gateway run" | head -1); [ -n "$p" ] && tr "\0" "\n" < /proc/$p/environ | sed -n "s/^$0=//p"' "$1" 2>/dev/null; }
+# program, not `docker exec`), or empty; NO-AGENT-PROCESS when the gateway is not found.
+# The gateway's command line is `python -P -c <code> gateway run` (Hermes's bin/hermes shim) and
+# its comm "hermes": `pgrep -f "hermes gateway run"` matched only this exec's own shell (Step 4).
+agent_env() { dc exec -T bot sh -c '
+p=$(for d in /proc/[0-9]*; do
+  [ "$(stat -c %u "$d" 2>/dev/null)" = 1000 ] && [ "$(cat "$d/comm" 2>/dev/null)" = hermes ] || continue
+  [ "$(tr "\0" "\n" < "$d/cmdline" 2>/dev/null | tail -n 2 | tr "\n" " ")" = "gateway run " ] && echo "${d#/proc/}"
+done | sort -n | head -1)
+[ -n "$p" ] || { echo NO-AGENT-PROCESS; exit 0; }
+tr "\0" "\n" < "/proc/$p/environ" | sed -n "s/^$0=//p"' "$1" 2>/dev/null; }
 
 # COMPOSE_PROFILES=hosted is left out of this .env, and only that: it would
 # start the tunnel, which cannot connect with a made-up token. The token must
