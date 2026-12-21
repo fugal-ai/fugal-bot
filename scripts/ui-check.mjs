@@ -163,6 +163,16 @@ async function chatRoundTrip(page, view, text) {
     got = now;
     if (stable >= 2 && (!EXPECT || got.includes(EXPECT))) return got;
   }
+  if (!got) {
+    // Nothing came back: say what the page shows, so a lost send can be told from a slow reply.
+    const d = await view.evaluate(([vp, composer]) => ({
+      users: document.querySelectorAll(`${vp} [data-slot="aui_user-message-root"]`).length,
+      lastUser: ([...document.querySelectorAll(`${vp} [data-slot="aui_user-message-root"]`)].pop()?.innerText || "").slice(0, 80),
+      composer: (document.querySelector(composer)?.innerText || "").slice(0, 80),
+      title: document.title,
+    }), [VIEWPORT, COMPOSER]).catch((e) => ({ error: e.message }));
+    console.log(`      no reply: ${JSON.stringify(d)} (assistant messages before ${before})`);
+  }
   return got ? `(unfinished) ${got}` : "";
 }
 
@@ -359,6 +369,7 @@ async function main() {
       if (reply && !reply.startsWith("(unfinished)")) pass("D18 webapp-stale-cookie: with stale Hermes cookies the chat still works, no second login");
       else fail("D18 webapp-stale-cookie: no finished reply with stale Hermes cookies");
     } else fail("D18 webapp-stale-cookie: the chat was not usable with stale Hermes cookies");
+    if (logs.length) console.log(`      console (last 6): ${logs.slice(-6).join(" | ").slice(0, 600)}`);
     if (logs.some((l) => /origin not allowed|forbidden origin|401/i.test(l))) {
       console.log(`      console: ${logs.filter((l) => /origin|401|403/i.test(l)).slice(0, 5).join(" | ").slice(0, 400)}`);
     }
