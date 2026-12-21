@@ -331,7 +331,8 @@ def sqlite_copy(path):
 def read_openclaw_jobs():
     """OpenClaw's scheduled jobs: [{"name", "enabled", "job": job_json}] or None.
 
-    # VERIFY-SPIKE: table cron_jobs (job_id, name, enabled, payload_kind,
+    # Verified in the Step 4 room on a real format-1 backup of OpenClaw 2026.11.7 (hosted-test
+    # upgrade: "source": "OpenClaw's cron store"). Table cron_jobs (job_id, name, enabled, payload_kind,
     # job_json, state_json) in ~/.openclaw/state/openclaw.sqlite, job_json
     # holding {schedule: {kind: "cron", expr, tz}, payload: {kind: "script",
     # script} | {kind: "agentTurn", message}}. Read this way by our own
@@ -367,7 +368,7 @@ def read_openclaw_jobs():
 def openclaw_session_messages():
     """Old chats: {session: [(role, text), ...]} or None with the reason.
 
-    # VERIFY-SPIKE: the agent's sessions are in
+    # Verified in the Step 4 room (real OpenClaw 2026.11.7 data: both chats exported). The agent's sessions are in
     # ~/.openclaw/agents/main/agent/openclaw-agent.sqlite (scripts/
     # first-conversation.sh reads it), but its tables are not known here. This
     # looks for one table with a role, a text and a session column; anything
@@ -559,7 +560,8 @@ def jobs_from_memory(text, tz_hint):
 def hermes_job_store():
     """Hermes's own job store: (create_job, list_jobs), or None.
 
-    # VERIFY-SPIKE: cron.jobs.create_job / list_jobs from Hermes's source
+    # Verified in the Step 4 room (the migrated "Daily briefing" job was made and listed).
+    # cron.jobs.create_job / list_jobs from Hermes's source
     # tree (H:cron/jobs.py:1781-1960), importable on the Hermes venv with
     # /opt/hermes on sys.path (the image installs with --no-install-project,
     # H:Dockerfile:307-309) and croniter present. Check in a room that a job
@@ -578,7 +580,7 @@ def hermes_job_store():
 def migrated_job_deliver():
     """Where a migrated job reports.
 
-    # VERIFY-SPIKE: a job made outside a chat has no origin; with deliver
+    # STILL OPEN (Step 4: no-agent jobs reach no web chat, BOARD Log 19). A job made outside a chat has no origin; with deliver
     # "origin" Hermes falls back to a home channel (Telegram's, when set) and
     # otherwise only keeps the output (H:cron/scheduler_delivery.py:675-697).
     # "bot-chat" would cost an agent turn per run (H:cron/scheduler_delivery.py
@@ -654,7 +656,7 @@ def migrate_jobs(report, tz_hint):
 def export_old_chats(report):
     sessions, why = openclaw_session_messages()
     if sessions is None:
-        report["old_chats"] = f"skipped: {why}"
+        report["old_chats"] = {"skipped": why}
         return
     out = os.path.join(WORKSPACE, "old-chats")
     total, written = 0, 0
@@ -662,12 +664,12 @@ def export_old_chats(report):
         text = "".join(f"**{r}:** {t}\n\n" for r, t in msgs)
         total += len(text)
         if written >= 500 or total > 5_000_000:
-            report["old_chats"] = f"stopped after {written} files (too large)"
+            report["old_chats"] = {"exported": written, "dir": "~/workspace/old-chats", "stopped": "too large"}
             return
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", sid)[:60].strip("-.") or "session"
         write_atomic(os.path.join(out, f"{i:03d}-{safe}.md"), f"# Chat from before the upgrade ({sid})\n\n" + text)
         written += 1
-    report["old_chats"] = f"{written} files in ~/workspace/old-chats"
+    report["old_chats"] = {"exported": written, "dir": "~/workspace/old-chats"}
 
 
 def carry_seed_state():
@@ -779,7 +781,7 @@ def main():
     try:
         export_old_chats(report)
     except Exception as e:
-        report["old_chats"] = f"skipped: {e.__class__.__name__}: {e}"
+        report["old_chats"] = {"skipped": f"{e.__class__.__name__}: {e}"}
     carry_seed_state()
     try:
         migrate_browser_profile(report)

@@ -284,7 +284,7 @@ class Migrate(unittest.TestCase):
         self.assertEqual(m["jobs"]["source"], "OpenClaw's cron store")
         self.assertEqual(sorted(m["jobs"]["made"]), ["Daily briefing", "Hotkey watch", "Subnet watch", "Weekly brief"])
         self.assertEqual(m["jobs"]["not_converted"], ["Remind me to stretch"])
-        self.assertIn("2 files", m["old_chats"])
+        self.assertEqual(m["old_chats"], {"exported": 2, "dir": "~/workspace/old-chats"})
         self.assertIn("IDENTITY.md edited", m["soul"])
 
     def test_browser_logins_are_carried_over_without_caches_or_locks(self):
@@ -525,12 +525,12 @@ class Migrate(unittest.TestCase):
         f = self.f
         f.sessions([("a", "b")], table="blobs", cols=("k", "v"))
         self.ok(f.run())
-        self.assertIn("skipped", f.marker()["old_chats"])
+        self.assertTrue(f.marker()["old_chats"]["skipped"])
         self.assertFalse(f.exists("workspace/old-chats"))
 
     def test_no_session_store_is_skipped(self):
         self.ok(self.f.run())
-        self.assertIn("skipped: no readable session store", self.f.marker()["old_chats"])
+        self.assertIn("no readable session store", self.f.marker()["old_chats"]["skipped"])
 
     # --- edges -----------------------------------------------------------------------
     def test_no_openclaw_data_does_nothing(self):
