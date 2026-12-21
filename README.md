@@ -9,14 +9,17 @@ This is **stage 0, a test version**. It runs on an ordinary host, and whoever
 controls that host can read everything in it. Read "What is private today"
 below before you put anything sensitive in it.
 
-The agent is [OpenClaw](https://github.com/openclaw/openclaw) (MIT), pinned to
-release v2026.11.7 by image digest, with its marketplace, installs, update
-checks and telemetry switched off. Details: `UPSTREAM.md`, `SECURITY-NOTES.md`.
+The agent is [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+(MIT, Nous Research), pinned to release v1.0.4 by image digest, with its skill
+hub, installs, update checks and telemetry switched off and its self-learning
+on. Earlier releases ran OpenClaw; an existing bot moves over by itself at its
+first start on this release (`docs/CATHEDRAL.md`, "Moving a bot from OpenClaw
+to Hermes"). Details: `UPSTREAM.md`, `SECURITY-NOTES.md`.
 
 ## Quickstart
 
 Needs Docker with the compose plugin, about 3 GB of free RAM, and an x86-64
-machine (the upstream image is amd64 only).
+machine (only amd64 is tested).
 
 ```bash
 cp .env.example .env
@@ -28,12 +31,16 @@ The first build downloads the upstream image and Chromium (several minutes).
 When `docker compose ps` shows the services healthy, open
 **http://127.0.0.1:8080/** and enter the access password.
 
-- `/` is the web chat (OpenClaw's Control UI): chat, Settings, Channels,
-  Automations, Agents, Sessions.
+- `/` is the web chat: Hermes's Webapp, with your chats and Hermes's own
+  pages for schedules, skills and settings. You sign in once, at the access
+  password; the Webapp does not ask again (`SECURITY-NOTES.md`, "The sign-in
+  token").
 - `/desktop/` is the bot's screen: a terminal, and Chromium when the agent
-  browses. Click and type to take over; you and the agent share it. The same
-  screen is also in the web chat's side panel (panel button at the top right,
-  then **Desktop**, then **Take control**).
+  browses. Click and type to take over; you and the agent share it. (On
+  fugalai.com the Bot page switches between the two with its own
+  **Chat | Desktop** toggle.)
+- `/v1/chat/completions` is the agent's OpenAI-compatible API, behind the
+  same password (`ENABLE_OPENAI_API=false` switches it off).
 - `/_gate/logout` logs out.
 
 The agent can only use its computer with a model that supports tool calls.
@@ -59,7 +66,7 @@ MODEL_MAX_TOKENS=4096
 and `docker compose up -d`. The current list, with prices and a
 `confidential_compute` flag, is at `https://llm.chutes.ai/v1/models`; any
 entry whose `supported_features` include `tools` should work. It is paid per
-token, and every agent turn sends the whole conversation plus OpenClaw's
+token, and every agent turn sends the whole conversation plus the agent's
 system prompt, so a turn can cost tens of thousands of input tokens.
 
 Three models were measured on 2026-11-22 with direct calls to Chutes (small
@@ -101,164 +108,122 @@ Optional hard caps in `.env`: `BUDGET_TOKENS_PER_DAY`, `BUDGET_TOKENS_TOTAL`,
 `BUDGET_USD_PER_DAY` and `BUDGET_USD_TOTAL` (these two need `BUDGET_PRICES`,
 a price table per model, optionally with a cached-input price as a third number), and `BUDGET_REQUESTS_PER_MINUTE`. Once a cap is
 reached the model proxy refuses further model calls, and instead of an answer
-the web chat shows "Your request couldn't be completed: LLM request rejected:
-The free allowance for today is used up and it comes back at midnight UTC To
-keep going now add your own model key in Settings on the Fugal Bot page" (for
-a total cap: "The free allowance for this bot is used up To keep going add your
-own model key in Settings on the Fugal Bot page"; the texts have no
-punctuation because the web chat escapes it). That lasts until the day ends (daily caps)
+the bot tells you why in the model proxy's words: "The free allowance for today
+is used up and it comes back at midnight UTC To keep going now add your own
+model key in Settings on the Fugal Bot page" (for a total cap: "The free
+allowance for this bot is used up To keep going add your own model key in
+Settings on the Fugal Bot page"; the texts carry no punctuation, which an
+earlier web chat escaped). That lasts until the day ends (daily caps)
 or you raise the cap and run `docker compose up -d`; the next message is then
 answered at once. A cap is checked before each call, so the last call can
 overshoot it by its own size. If an endpoint reports no token usage, the
 model proxy counts a rough estimate and marks it (`estimated_requests`).
 
-The refusal is an HTTP 400 on purpose: the usual `insufficient_quota` forms
-(429, 402) make OpenClaw switch the model provider off for ten minutes, also
-after the cap is raised. The measurements, the other forms
+The refusal is an HTTP 400 on purpose: with the earlier agent the usual
+`insufficient_quota` forms (429, 402) switched the model provider off for ten
+minutes, also after the cap was raised. The smoke test checks that Hermes
+answers the very next message once the cap is lifted (result pending Step 4). The measurements, the other forms
 (`MODELPROXY_EXHAUSTED_REPLY`) and the proxy's second role, a central gateway
 for many bots with per-bot tokens and allowances, are in `docs/MODELPROXY.md`.
 
 ## Model settings: speed and cost
 
-Set in `.env`, applied by `bot/render-config.mjs` at every start:
+Set in `.env`, applied by the config renderer (`bot/render-config.py`) at
+every start. The model is one named provider in Hermes's config, pointed at
+the model proxy:
 
-- `MODEL_INPUT` (`text`, or `text,image`): what the model accepts.
+- `MODEL_NAME`, `MODEL_CONTEXT_WINDOW`: the model and its window.
+- `MODEL_MAX_TOKENS`: the most tokens one answer may have. Hermes has no
+  setting for it, so it is sent as a request field (`max_tokens`); it stops
+  runaway answers.
+- `MODEL_INPUT` (`text`, or `text,image`): what the model accepts. It is set
+  explicitly, because Hermes's built-in catalog may call a text-only model
+  image-capable.
+- `MODEL_SUPPORTS_TOOLS`, `MODEL_REASONING`: what the model can do.
 - `MODEL_EXTRA_BODY`: JSON fields added to every model request, for example
-  the switch that turns a model's "thinking" off. OpenClaw sends them itself
-  (`params.extra_body`), so nothing else has to rewrite requests.
-- `BACKGROUND_MODEL_USE=off`: no model calls without a message from you. It
-  switches off OpenClaw's nightly memory consolidation ("dreaming"), the one
-  job this version schedules by itself. Schedules you set up still run.
-- `TOOLS_DENY`: tools left out of what is sent to the model. By default the 16
-  that cannot work in this package (paired devices, voice and meeting capture,
-  publishing to GitHub, plugin installs, self-written skills, portals: an app
-  preview needs a private wildcard HTTPS ingress that a hosted bot behind one
-  hostname does not have; OpenClaw has no switch that hides the Portals page
-  itself).
-- `TZ` (an IANA name; the controller passes the owner's browser zone) is also
-  written to `agents.defaults.userTimezone`, the agent's local time. The
-  Automations form's grey "America/Los_Angeles" is only OpenClaw's placeholder;
-  a blank zone there means the container's `TZ`.
+  the switch that turns a model's "thinking" off. Hermes sends them itself,
+  so nothing else has to rewrite requests.
+- `TOOLS_DENY`: extra Hermes toolsets to leave out (comma-separated). The
+  toolsets that cannot work here (computer use, speech, image and video
+  generation, kanban, connectors) are always off, which also keeps their
+  descriptions out of every request.
+- `ACTIVITY_RECAP=off`: chat titles are taken from your first message instead
+  of one short model call per new chat.
+- `TZ` (an IANA name; the controller passes the owner's browser zone) is
+  also Hermes's time zone, so schedules read times in it.
+- `BACKGROUND_MODEL_USE` and `UI_ACCENT_COLOR` are ignored since the switch
+  to Hermes; its web chat has theme presets only. Hermes makes no model call
+  on a timer of its own. It does make model calls that follow your turns: the
+  background review (self-learning, about every 10 turns or tool steps,
+  capped at 40,000 input tokens) and chat titles. Both spend the same
+  allowance. Scheduled watches and briefings are scripts and make none.
 
-Always on: OpenClaw is told the endpoint reports token usage on streamed
-replies (so it knows how full the context is), the browser tool returns
-its compact page snapshot unless the agent asks for more (it lists what can be
-clicked, not the page's words; AGENTS.md tells the agent to read a page with
-the browser's `text` action and `maxChars: 4000`), and `web_fetch` returns at
-most 6,000 characters of a page, 12,000 if the agent asks (OpenClaw's own
-default and cap: 20,000). Measured with the
-test model on OpenClaw v2026.11.6: the first request of a new bot shrank from
-69,700 to 47,400 bytes with the tool list trimmed and the shorter starter
-files below (about 5,600 fewer input tokens on every call at four characters
-a token).
+Broken tool calls: now and then a streamed answer from a model turns into
+garbage part way, and a tool call's arguments are then not valid JSON (seen
+with DeepSeek-V4-Flash on Chutes, 2026-11-23). Both model proxies check every
+answer to a request that offers tools and, if its tool call is broken, send
+the same request again before anything reaches the agent (at most twice;
+counted in `/usage` and `/admin/usage` as `malformed_*`, the thrown-away
+attempts as `discarded_*`, never billed to the bot): see "Broken tool calls"
+in docs/MODELPROXY.md. Short turns remain the other defence: AGENTS.md sends
+chain questions to `taoq` (also when the user names a site such as
+taostats.io, which shows automated browsers a bot check), and tells the agent
+to stop after a few fruitless steps and say what went wrong.
 
-Not set, because it could not be tested without paid calls: prompt-cache keys
-(`compat.supportsPromptCacheKey`) and a separate image model
-(`agents.defaults.imageModel`).
+## Self-learning
 
-"OpenClaw couldn't finish this reply" after a long turn: seen with
-DeepSeek-V4-Flash on Chutes (2026-11-23). Now and then a streamed answer turns
-into garbage part way (mixed languages, repeated letters); when that happens
-inside a tool call, its arguments are not valid JSON, and OpenClaw
-(v2026.11.6) records "Provider returned an incomplete or malformed tool call".
-It continues the turn once after the first such answer and ends it at the
-second; the number is fixed in OpenClaw, not a setting. The HTTP status stays
-200. Recorded cases also carry the model's own template markup
-(`</｜DSML｜>`) inside otherwise valid JSON arguments. Both model proxies
-now check every answer to a request that offers tools and, if its tool call
-is broken, send the same request again before anything reaches the agent (at
-most twice; counted in `/usage` and `/admin/usage` as `malformed_*`, the
-thrown-away attempts as `discarded_*`, never billed to the bot): see
-"Broken tool calls" in docs/MODELPROXY.md. Short turns remain the other
-defence: AGENTS.md sends chain questions to `taoq` (also when the user names
-a site such as taostats.io, which shows automated browsers a bot check), and
-tells the agent to stop after a few fruitless steps and say what went wrong.
-
-## The web UI in a hosted bot
-
-Changes to OpenClaw's Control UI for a bot that has no marketplace, no
-channels of its own and no speech-to-text provider (OpenClaw v2026.11.7):
-
-- Config: an Activity recap per finished run, on the chat model
-  (`agents.defaults.utilityModel`; OpenClaw finds no small model for a custom
-  provider, so every recap said "Recap unavailable"). About 0.0005 USD a call
-  on DeepSeek V4 Flash. `ACTIVITY_RECAP=off` turns it off. The live session
-  observer stays off.
-- Checked patches of the built files (`bot/patch-openclaw.mjs`, applied in the
-  image build, which stops if any patched text has changed upstream): the
-  Plugins page shows installed plugins without the marketplace's "fetch
-  failed" error; Systems > Backups says Fugal backs the bot up instead of
-  showing a command; a new automation runs in the main session, so its result
-  appears in the chat (it used to run apart with no delivery, and announcing
-  needs a channel: "Channel is required"); the microphone button is hidden
-  (dictation and Talk need a speech-to-text provider).
-- The owner's name: the sign-in id stays "owner" (the trusted-proxy
-  allowlist); the profile's display name becomes the short wallet address
-  (`OWNER_WALLET_SS58`) or "You", at the gateway start after the first sign-in
-  (`bot/owner-name.mjs`). A name set under Settings > Profile is kept.
-- Profile pictures: the proxy answers `/api/users/<id>/avatar` with 404 (the
-  UI shows initials). The gateway answered 503, or looked the sign-in id up on
-  gravatar.com.
-- The main conversation is the Home button (house icon, bottom of the
-  sidebar; Mod+Shift+H). OpenClaw never lists it among the sessions.
-- "Healthy" now also waits for OpenClaw's reply runtime to be loaded
-  (`/readyz` `coreReady`), so the first message of a new bot does not wait for
-  it. After 10 minutes `/startupz` alone counts, as before.
-- A first visit loads about 100 files (OpenClaw's UI is split into many small
-  files); they are compressed and cached by the browser as immutable, so later
-  visits fetch few of them.
+Hermes learns from use, and this is on. It keeps memory files
+(`~/.hermes/memories/MEMORY.md` and `USER.md`) and can write its own skills
+(`~/.hermes/skills/`) when a procedure worked. After some of your turns it
+reviews the conversation in the background to decide what to save. That
+review uses the same model and the same allowance as your chats, at most
+40,000 input tokens per review, and never runs for a schedule. Skills it
+writes are scanned and recorded in a change ledger, so a change can be rolled
+back. Skills from Hermes's hub or from anywhere else cannot be installed. The
+house rules tell it never to save secrets. Details: `SECURITY-NOTES.md`,
+"Self-learning".
 
 ## Name, look and first conversation
 
-The suggestion buttons in an empty chat ("What can you do?", "Summarize my
-recent sessions", ...) are fixed strings in OpenClaw v2026.11.6's Control UI
-bundle (`dist/control-ui/assets`, one set per language); no setting changes
-them. `BOOTSTRAP.md` handles "What can you do?" as a first message: a short
-answer plus a one-line offer of the daily briefing.
+Branding is by configuration only: the bot's name, emoji and tone are in its
+starter files; Hermes's own web chat is not patched.
 
 All optional; leave them unset and the bot behaves as before.
 
-- `BOT_DISPLAY_NAME`, `BOT_EMOJI`: the bot's name and emoji in the web chat
-  (page title, heading, message box). They are defaults: a name you change
-  later on the Agents page is kept.
-- `UI_ACCENT_COLOR` (`#rrggbb`): the accent colour of the web chat. A colour
-  you pick under Settings, Appearance wins over it.
-- `SEED_WORKSPACE=1`: at start, starter files are written into the agent's
-  workspace where they are missing, and kept current: a file is replaced by
-  a newer image's version only while its content is still exactly what an
-  image wrote (the SHA-256 recorded in `~/.openclaw/fugal-seed.json` when it
-  was written, or any earlier template in `bot/seed-history.json` rendered
-  with this bot's name, emoji and address). A file the user or the agent
-  changed in any way is never touched again. When a template changes, add the
-  version being replaced to `bot/seed-history.json` (`node bot/test_seed.mjs`
-  tests the rules).
-  - `IDENTITY.md`, `SOUL.md`, `USER.md`: the name and emoji, two lines on
-    tone, and what is known about the user (the public address below).
-  - `AGENTS.md`: house rules. Ask before sending a message to anyone else,
-    posting, buying, deleting or anything that cannot be undone; never ask
-    for or store wallet secrets; spend few model calls (page text before
-    screenshots, batch work, at most 8 tool calls per message, stop after a
+- `BOT_DISPLAY_NAME`, `BOT_EMOJI`: the bot's name and emoji, written into its
+  `SOUL.md`.
+- `SEED_WORKSPACE=1`: at start, starter files are written where they are
+  missing, and kept current: a file is replaced by a newer image's version
+  only while its content is still exactly what an image wrote (the SHA-256
+  recorded in `~/.hermes/fugal-seed.json` when it was written, or any earlier
+  template in `bot/seed-history.json` rendered with this bot's name, emoji
+  and address). A file the user or the agent changed in any way is never
+  touched again. When a template changes, add the version being replaced to
+  `bot/seed-history.json` (`node bot/test_seed.mjs` tests the rules).
+  - `~/.hermes/SOUL.md`: the name and emoji, and two lines on tone.
+  - `~/.hermes/memories/USER.md`: what is known about the user (the public
+    address below). `MEMORY.md` next to it is created empty; Hermes owns it.
+  - `~/workspace/AGENTS.md`: house rules. Ask before sending a message to
+    anyone else, posting, buying, deleting or anything that cannot be undone;
+    never ask for or store wallet secrets; spend few model calls (page text
+    before screenshots, batch work, few tool calls per message, stop after a
     tool fails twice); say when the daily allowance is nearly used; for any
     Bittensor chain question run `taoq`, never install packages or write
-    RPC code.
-  - `BOOTSTRAP.md`, in a brand-new data directory only: the first
+    RPC code; save a skill when a procedure worked, never a secret.
+  - `~/workspace/BOOTSTRAP.md`, in a brand-new data directory only: the first
     conversation. The bot says who it is, that it will never ask for a seed
     phrase or private key and only reads public chain data, and offers a
     daily briefing for the owner's wallet (stake, what changed on its subnets,
-    the day's Bittensor news, from `taoq briefing`), then a subnet watch, a hotkey
-    watch or research.
-    For each job it runs `taoq` once and shows the result, sets the job up
-    as a schedule with OpenClaw's own scheduler (a report: an isolated run that
-    costs 2 model calls; a watch: a script job with no model call that sends a
-    message only when something is new, worse or resolved), writes what it learned to its
-    memory files and deletes `BOOTSTRAP.md`, which ends the first run: the
-    file is not written again at later starts or after a restore.
+    the day's Bittensor news, from `taoq briefing`), then a subnet watch, a
+    hotkey watch or research. For each job it runs `taoq` once and shows the
+    result, sets the job up as a schedule (see "Schedules" below), writes what
+    it learned to its memory and deletes `BOOTSTRAP.md`, which ends the first
+    run: the file is not written again at later starts or after a restore.
 - The Bittensor reference (in the image, `bot/skills/bittensor/`: a primer on
-  how the network works, a glossary, a map of sources) is an OpenClaw skill
-  loaded from `/opt/fugal-bot/skills` (`skills.load.extraDirs`). Only its name
-  and one-line description are in every request; the agent reads one section
-  of a file when a question needs it (`AGENTS.md` says when). It changes with
-  the image, not with the workspace.
+  how the network works, a glossary, a map of sources) is a read-only skill
+  in `/opt/fugal-bot/skills`. Only its name and one-line description are in
+  every request; the agent loads it (`skill_view`) when a question needs it.
+  It changes with the image, not with the workspace.
 - `taoq` (in the image, on `PATH`): read-only Bittensor reports for those
   jobs (stake, subnet, hotkey, the week, a subnet brief), JSON or `--text`.
   No wallet, no keys; public finney endpoints. Units, checks and the
@@ -266,13 +231,12 @@ All optional; leave them unset and the bot behaves as before.
 - `OWNER_WALLET_SS58`: the owner's public Bittensor address, written into
   those files so the bot can report on it without asking. Public data.
 
-The templates are in `bot/seed/`. They are short on purpose: OpenClaw sends
-every one of these files to the model with every request, so each line costs
-input tokens for the life of the bot. The five together are 7.5 kB, against
-18.8 kB for the files OpenClaw writes by itself, and 4.1 kB against 11.3 kB
-once `BOOTSTRAP.md` is gone. These rules are instructions to a model,
-not controls: OpenClaw only enforces approval for shell commands
-(`EXEC_MODE=ask`), not for messages, posts or purchases made in the browser.
+The templates are in `bot/seed/`. They are short on purpose: `SOUL.md`,
+`AGENTS.md` and the memory files go to the model with every request, so each
+line costs input tokens for the life of the bot. These rules are
+instructions to a model, not controls: Hermes enforces approval only for
+shell commands (`EXEC_MODE=ask`), not for messages, posts or purchases made
+in the browser.
 
 ## Run it on a rented machine
 
@@ -330,8 +294,8 @@ named tunnel and replaces the password by a one-time sign-in token that the
 site posts into a frame (`GATE_SSO=on`). A bot you run for yourself does not
 need it. `docs/CATHEDRAL.md`, "Hosted mode"; limits in `SECURITY-NOTES.md`.
 
-**First start takes a while**: building the bot image downloads the OpenClaw
-image (about 1 GB) and the desktop and Chromium packages, typically several
+**First start takes a while**: building the bot image downloads the Hermes
+image (about 1.2 GB compressed) and the desktop packages, typically several
 minutes on a fresh machine; later starts reuse the image. To skip building,
 set `BOT_IMAGE`, `MODELPROXY_IMAGE`, `GATE_IMAGE` and `PROXY_IMAGE` to
 published, digest-pinned images and run `docker compose pull` then
@@ -352,35 +316,32 @@ page loads no external assets.
 ## Telegram
 
 1. Create a bot with @BotFather and copy its token.
-2. In `.env`: `TELEGRAM_BOT_TOKEN=<token>`. Optionally
+2. In `.env`: `TELEGRAM_BOT_TOKEN=<token>` and
    `TELEGRAM_ALLOWED_USER_IDS=<your numeric Telegram user id>`.
 3. `docker compose up -d`.
-4. Send the bot a direct message. Without an allowlist, it replies with a
-   pairing code; approve it in the web UI under **Settings → Channels → DM
-   access requests**.
+4. Send the bot a direct message.
 
-It uses long polling, so it needs no webhook and no extra port. Group chats
-are off.
+Only the numeric ids in `TELEGRAM_ALLOWED_USER_IDS` may talk to the bot;
+everyone else gets no answer and no pairing code. Those users can also make
+schedules from Telegram, as from the web chat. It uses long polling, so it
+needs no webhook and no extra port. `scripts/hosted-test.sh` checks a
+schedule asked for through a stand-in Bot API.
 
-The users in `TELEGRAM_ALLOWED_USER_IDS` (numeric ids only) are also the bot's
-owner on Telegram (`commands.ownerAllowFrom: ["telegram:<id>"]`), so owner-only
-tools such as Automations work from Telegram as from the web chat. A user who
-was paired instead (no allowlist) can chat but is not the owner; schedules are
-then made in the web chat. `scripts/hosted-test.sh` checks this through a
-stand-in Bot API. By hand on a real bot: with your id in the allowlist, DM the
-bot "every day at 9:00 send me hello"; the job appears on the Automations
-page, and the bot does not answer that it needs the owner's authority.
+## Schedules and approvals (built into Hermes)
 
-## Schedules, named agents, approvals (built into OpenClaw)
-
-- **Automations**: ask in chat ("every weekday at 8:00, summarise the front
-  page of example.com for me") or use the Automations page. Results arrive in
+- **Schedules**: ask in chat ("every weekday at 8:00, summarise the front
+  page of example.com for me") or use the schedules page. Results arrive in
   the chat or on Telegram. Needs a tool-capable model.
-- **Named agents**: add agents with their own name, instructions, memory and
-  workspace on the Agents page.
-- **Approvals**: `EXEC_MODE=ask` makes the agent ask before shell commands that
-  are not on its allowlist; you approve in the web UI. The default, `full`,
-  runs commands without asking.
+- **Watches cost no model call.** The bot's own watches and daily reports
+  are Hermes "no-agent" jobs: a one-line script in `~/.hermes/scripts/` runs
+  `taoq` on schedule and its output is sent as it is; when nothing changed it
+  prints nothing and nothing is sent. Only the weekly research brief runs the
+  model.
+- **Approvals**: `EXEC_MODE=ask` makes the agent ask before shell commands;
+  you approve in the web chat. The default, `full`, runs commands without
+  asking. Commands that would widen the agent's own powers (installing
+  skills or plugins, updating Hermes, changing its config from the shell)
+  are refused in every mode.
 
 ## What is private today
 
@@ -411,10 +372,11 @@ page, and the bot does not answer that it needs the owner's authority.
 
 - Stop: `docker compose down` (data kept). Start: `docker compose up -d`.
 - Data: one Docker volume, `fugal-bot_botdata` (`<BOT_NAME>_botdata`), or
-  `DATA_DIR`. `home/` is the bot's home (`~/workspace`; `~/.openclaw` holds the
-  config, sessions, memory and browser profile); `proxy/` holds the TLS
-  certificate; `modelproxy/` the token counters; `TUNNEL_URL.txt` the tunnel
-  address.
+  `DATA_DIR`. `home/` is the bot's home (`~/workspace`; `~/.hermes` holds
+  Hermes's config, sessions, memory, skills and schedules; the browser
+  profile is in the home too); `proxy/` holds the TLS certificate and the
+  proxy's copy of the sign-in token; `hermes-auth/` the bot's copy;
+  `modelproxy/` the token counters; `TUNNEL_URL.txt` the tunnel address.
 - Wipe everything: `docker compose down -v` (named volume), or delete
   `DATA_DIR`'s contents.
 - Back up: see the next section.
@@ -440,31 +402,33 @@ echo "$PRESIGNED_PUT_URL" | docker compose run --rm --no-deps -T --entrypoint /o
 ```
 
 It prints one line of JSON, for example
-`{"ok":true,"kind":"hot","format":1,"bytes":467817,"sha256":"64b7...","seconds":13.368,"openclaw":"2026.11.6"}`
+`{"ok":true,"kind":"hot","format":2,"bytes":467817,"sha256":"64b7...","seconds":13.368,"agent":"hermes","version":"1.0.4"}`
 (size and SHA-256 of the encrypted object), or `{"ok":false,"error":"..."}`
 and a non-zero exit status. The URL is never printed or put on a command
 line.
 
-- **Hot** uses OpenClaw's own export (`openclaw backup create --verify`),
-  which snapshots its databases instead of copying them mid-write, for the
-  state directory and the workspace, and copies the rest of the home
-  directory as plain files. Checked on v2026.11.6 with the gateway running.
-  It needs about 0.3 GB of memory in the bot's container while it runs.
+- **Hot** copies each of Hermes's SQLite databases with SQLite's own backup
+  call (a consistent copy, not one taken mid-write) and the rest of the home
+  directory as plain files.
 - **Cold** is a plain tar of the home directory. It refuses to run while the
-  gateway answers.
-- **In a backup**: conversations, memory, the workspace, schedules, OpenClaw's
-  config, and the browser profile with its cookies and logins.
-- **Left out**: browser caches, `~/.cache`, `~/.npm`, OpenClaw's logs and
-  temporary files, the VNC password (made again at start). Never in one,
-  because they are outside the bot's home: the model proxy's usage counters
-  (`modelproxy/`; a restored bot counts from zero, which matters if you use
-  `BUDGET_TOKENS_TOTAL` or `BUDGET_USD_TOTAL`), the proxy's TLS state,
-  `TUNNEL_URL.txt`, and `.env`.
+  agent answers.
+- **In a backup**: conversations, memory, skills, schedules, the workspace,
+  Hermes's config, and the browser profile with its cookies and logins.
+- **Left out**: browser caches, `~/.cache`, `~/.npm`, Hermes's caches, logs
+  and lock files, the VNC password (made again at start). Never in one,
+  because they are outside the bot's home: the sign-in token (made again by
+  `volume-init`), the model proxy's usage counters (`modelproxy/`; a restored
+  bot counts from zero, which matters if you use `BUDGET_TOKENS_TOTAL` or
+  `BUDGET_USD_TOTAL`), the proxy's TLS state, `TUNNEL_URL.txt`, and `.env`.
+- **Formats**: this release writes format 2. `restore.sh` also accepts
+  format 1, a backup of an earlier OpenClaw release; that bot's memory,
+  identity and schedules are moved to Hermes at its next start
+  (`docs/CATHEDRAL.md`, "Moving a bot from OpenClaw to Hermes"). The earlier
+  releases cannot read format 2.
 
-Measured on new bots after a few conversations and one page visit (home
-directories of about 14 MB): 0.2 to 0.7 MB encrypted, 6 to 13 s hot (almost
-all of it OpenClaw's export, which took 34 s in a sandbox room), 0.15 s cold,
-0.2 to 0.4 s to restore. A bot with months of history was not measured.
+Backup times for Hermes are measured in the room rehearsal; with the earlier
+agent, new bots of about 14 MB took 6 to 13 s hot, 0.15 s cold and 0.2 to
+0.4 s to restore.
 
 To restore, start from an empty data directory (a new volume, or `--force` to
 replace what is there), with the bot stopped:
@@ -490,12 +454,17 @@ with its input, output and exit status.
 
 ## Smoke test
 
+**Status for the Hermes release: the scripts below are written; their results
+are pending Step 4 (not yet run against this release).** What follows says
+what each script checks, not that it has passed.
+
 `scripts/smoke.sh [--fresh] [--keep]` builds and runs a separate copy (project
 `fugal-bot-smoke`, port 18080, its own volume) and checks, through the proxy:
 the login gate, the web UI, a model reply, a shell command, file and browser
 page made by the agent, then drives the real web chat in headless Chromium
-(websocket origin checks, a message typed in the page and its reply, the
-desktop page connecting), then restarts and checks that the file, the
+(no second sign-in, also with a stale Hermes cookie; no setup wizard; a
+request from another origin refused; a message typed in the page and its
+reply; the desktop page connecting), then restarts and checks that the file, the
 conversation and the token counters are still there. In between it restarts
 the gate and the proxy once in hosted mode (`GATE_SSO=on`, a throwaway
 password) and repeats the chat and desktop checks the way a hosted bot is
@@ -507,12 +476,14 @@ proxy: that its counters go up, that the model API key cannot be found in the
 agent container (environment, `/proc`, files, data directory), that it is not
 reachable from outside, and last that a very low budget makes it refuse, that
 the user is told why, and that the next message is answered once the budget
-is raised. With the scripted model it also gives the bot a name, an emoji, an
-accent colour and the starter files, and checks them: the files as seeded and
-untouched by OpenClaw after conversations and a restart, the name in the real
-web page, the extra request field on every model call, no background job
-scheduled. Last before the budget check, it takes an encrypted hot backup to
-a throwaway local object store, checks that the object cannot be read without
+is raised. With the scripted model it also gives the bot a name, an emoji
+and the starter files, and checks them: the files as seeded and
+untouched by the agent after conversations and a restart, the extra request
+field on every model call, and the lockdown: a hub skill install refused,
+the Bittensor skill readable but not writable, an agent-made skill saved
+under `~/.hermes/skills/`, no key in `~/.hermes/.env`, and no outbound
+traffic but the model while idle. Last before the budget check, it takes an
+encrypted hot backup to a throwaway local object store, checks that the object cannot be read without
 the key, restores it into an empty volume, and takes and restores a cold
 backup there.
 
@@ -528,7 +499,7 @@ and `python3 -I bot/tools/test_taoq.py`; `bot/tools/livecheck.py` checks
 a new data directory both tests end with the first conversation
 (`scripts/first-conversation.sh`): the greeting, a real `taoq` read in the
 bot's shell (`SMOKE_TAOQ` / `HOSTED_TEST_TAOQ=fixture` for a recorded read
-without network), the schedule in OpenClaw's job table and one forced run of
+without network), the schedule in Hermes's job store and one forced run of
 it, `BOOTSTRAP.md` deleted.
 `scripts/gateway-chain-test.sh` runs the hosted arrangement the same way:
 agent, the bot's model proxy, a second model proxy in gateway mode, the
@@ -538,12 +509,15 @@ scripted model (`docs/MODELPROXY.md`).
 from a directory that holds only the three compose files of the room bundle
 and a `.env`, with `GATE_SSO=on` and every service in one network namespace.
 It signs in with a one-time token, chats through the bot's model proxy,
-checks the name, emoji and accent colour inside a frame on a stand-in for the
-site's page, the starter files, the desktop and who may frame the bot; then
+checks the web chat inside a frame on a stand-in for the site's page, the starter files, the desktop and who may frame the bot; then
 it takes a hot backup, stops the bot, takes a cold backup through the
 `backup` service, removes the stack and deletes the data directory, restores
 through the `restore` service, starts again, and checks that a file and a
-conversation from before the backup are back. The named tunnel is not run
+conversation from before the backup are back. It also tests the move from
+OpenClaw: a bot started on the last OpenClaw image (`BOT_IMAGE_PREV`) has a
+first conversation and a schedule, takes a backup, and is restored and
+started on this release; its identity, memory and schedule must be there.
+The named tunnel is not run
 there (it needs a real Cloudflare token); its definition is checked with
 `docker compose config`.
 
@@ -555,9 +529,9 @@ compose.datadir.yaml   optional: data in a host directory (DATA_DIR)
 compose.cathedral.yaml optional: every service on the host network (hosts without container NAT)
 compose.hosted.yaml    optional, on top of the above: named tunnel (profile "hosted"),
                        backup and restore one-shots
-bot/                   OpenClaw image + desktop, browser, config renderer,
-                       starter files (seed/), backup.sh and restore.sh, the chain
-                       tool (tools/taoq.py)
+bot/                   Hermes image + desktop, config renderer, Managed Scope
+                       locks, starter files (seed/), backup.sh and restore.sh,
+                       the OpenClaw migrator, the chain tool (tools/taoq.py)
 modelproxy/            holds the model key, meters tokens, enforces the budget; also the
                        central gateway for many bots (one program, Python stdlib)
 gate/                  password login with rate limiting, or sign-in by one-time token
@@ -576,5 +550,5 @@ NEXT.md                what is still missing; open questions
 
 ## Licence
 
-MIT, see `LICENSE`. OpenClaw and the other components keep their own licences;
-see `UPSTREAM.md`.
+MIT, see `LICENSE`. Hermes Agent (`upstream/HERMES-LICENSE`) and the other
+components keep their own licences; see `UPSTREAM.md`.

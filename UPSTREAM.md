@@ -3,125 +3,119 @@
 Fugal Bot is a thin packaging layer. It contains no upstream source code; it
 pins upstream images by digest and adds configuration and small scripts.
 
-## OpenClaw (the agent)
+## Hermes Agent (the agent)
 
 | | |
 |---|---|
-| Project | OpenClaw, https://github.com/openclaw/openclaw |
-| Licence | MIT, "Copyright (c) 2026 OpenClaw Foundation" (full text: `upstream/OPENCLAW-LICENSE`) |
-| Release | `v2026.11.7` (stable, published 2026-11-23) |
-| Release commit | `e31bbf056de321127988ec5c1a36ff1b59297de0` (tag object `de3c8f72b0a6d4fab04bf2f88c0f331d8410447a`) |
-| Image | `ghcr.io/openclaw/openclaw@sha256:461cc655301409901f2df11d6ec9f029f9709e4607826e9780fd74f8e1d12a16` (index; linux/amd64 manifest `sha256:9d74311eac69edf8f80c1349a12cceabbaf5241d36d62bdc3524e6feb56d982b`, linux/arm64 `sha256:fb0f19c9a2573cde08d944b950be32cfae416c145d28430fda10aae74d26739e`) |
-| Checked (2026-11-23) | the image's config labels name version `2026.11.7` and revision `e31bbf05…7de0`; its environment is the same six variables as before; the licence file is unchanged |
-| npm tarball of the same release | `openclaw@2026.11.7`, integrity `sha512-6x49d02jEj8jjQAEkSZpyX8BCNnJLLCV3IHUTxQuN+OEJepo7RODk8JHURivefy+WZMqzvsyp+p8DlZUQnub6w==` |
+| Project | Hermes Agent, https://github.com/NousResearch/hermes-agent |
+| Licence | MIT, "Copyright (c) 2025 Nous Research" (full text: `upstream/HERMES-LICENSE`, copied unchanged from the release) |
+| Release | `v1.0.4` (stable tag; the same commit also carries `rc.5-v1.0.4` and `canary.20261214T150348Z-v1.0.4`) |
+| Release commit | `3158e0779add…` (`3158e0779a`) |
+| Image | `nousresearch/hermes-agent@sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b` (tag `v1.0.4`) |
+| Checked (2026-12-20) | the image's `/opt/hermes/install-stamp.json` names commit `3158e0779add…`, `dirty: false`, `source: ci`: the code we read is the code in the image |
 
-### Why this release
+### Why Hermes, and why this release
 
-- Newest stable release on 2026-11-23 (replaces v2026.11.6). Its notes add
-  fixes only for us (conversation recovery across restarts, automations,
-  dictation while microphone permission is pending, faster page switching);
-  the breaking changes are to the plugin SDK, which we do not use. Config
-  schema: the one change in `src/config/zod-schema*` is the default of
-  `tools.exec.notifyOnExitEmptySuccess` (now true). `v2026.11.10-beta.*` are
-  prereleases (agent templates from ClawHub, automatic update schedules, both
-  of which we would switch off anyway).
-- GitHub security advisories for the repository (read 2026-11-23): the
-  newest, GHSA-pw3x-g8v8-fvj2 ("delegation could skip approval for restricted
-  agents", high, published 2026-11-19), is fixed in 2026.10.33 and 2026.11.4.
-  Every other advisory names a patched version of 2026.9.3 or earlier. None
-  lists 2026.11.7 as affected.
+Hermes replaces OpenClaw as the agent inside the `bot` container. Everything
+around it stays: the desktop (Xvfb, Openbox, noVNC), the password gate and
+sign-in, the proxy, the model proxy, the one-volume layout and the backup
+contract the controller uses. Hermes has the features the bot needs: a web
+chat (the Webapp), an OpenAI-compatible API, any OpenAI-compatible model, a
+local visible Chromium, a shell with approvals, schedules, a Telegram
+allowlist, and its own memory and skills that it improves from use.
 
-### What we changed (all outside upstream's code)
+`v1.0.4` is a stable tag on the commit we read in full.
+
+**Security advisories, read on the build date.** Before a release image is
+published, read the GitHub security advisories of `NousResearch/hermes-agent`
+and the release notes since `v1.0.4`, and record the result here:
+
+- Read on: _(fill at release: date)_. Result: _(fill at release: none affecting
+  v1.0.4, or the advisory ids and what was done)_.
+
+Hermes also carries its own catalog of supply-chain advisories for the
+packages it installs, and warns at start if an affected package is present.
+<!-- H:hermes_cli/security_advisories.py:1-5 -->
+
+### The earlier agent: OpenClaw
+
+Releases before the switch to Hermes were built on OpenClaw (MIT, "Copyright
+(c) 2026 OpenClaw Foundation", `ghcr.io/openclaw/openclaw` v2026.11.7). Those
+releases carry OpenClaw's licence text in their own `upstream/` folder and
+image. They are also the rollback path: a bot moved to Hermes can go back by
+running the last OpenClaw release with the backup taken before its switch
+(`docs/CATHEDRAL.md`, "Moving a bot from OpenClaw to Hermes"). This release
+contains no OpenClaw code.
+
+### What we add (all outside upstream's code)
+
+Nothing in `/opt/hermes` is patched or deleted.
 
 Image layers (`bot/Dockerfile`):
-- added Debian packages for the bot's desktop: Xvfb, Openbox, xterm, x11vnc,
-  noVNC + websockify, Chromium, fonts, supervisor, xdotool;
-- deleted the bundled `clawhub` skill (`/app/skills/clawhub`), which teaches
-  the agent to search for and install third-party skills;
-- added the Debian package `age` (1.2.1) for encrypting backups, and named
-  `curl` (already in the upstream image) so it stays;
-- added our scripts: `entrypoint.sh`, `start-gateway.sh`, `render-config.mjs`,
-  `seed-workspace.mjs`, `backup.sh`, `restore.sh`, `healthcheck.sh`,
-  `supervisord.conf`, Openbox autostart, noVNC landing page; and the starter
-  workspace files in `seed/` (`IDENTITY.md`, `SOUL.md`, `USER.md`, `AGENTS.md`,
-  `BOOTSTRAP.md`), which are ours, not copies of upstream's templates;
-- the gateway is started without upstream's container entrypoint
-  (`/app/docker-entrypoint.mjs`), which runs `openclaw doctor --fix` at every
-  container start: `start-gateway.sh` runs the same doctor command (with the
-  same activation-marker variable) only at the first start of an image on a
-  data directory, recorded in `~/.openclaw/fugal-doctor.ok` against
-  `/etc/fugal-bot/image-id` (OpenClaw version, commit, hash of our start
-  files, written at build). A new data directory is marked at once (nothing
-  to repair). In a sandbox room doctor was 111-160 s of every start;
-- our own reference skill (`/opt/fugal-bot/skills/bittensor`, read-only),
-  enabled with `skills.load.extraDirs`; bundled skills stay off;
-- environment: `OPENCLAW_NO_AUTO_UPDATE=1`, `DO_NOT_TRACK=1`,
-  `OPENCLAW_TELEMETRY_ENDPOINT` and `OPENCLAW_CLAWHUB_URL` pointed at an
-  unreachable local address, `OPENCLAW_DISABLE_BONJOUR=1`;
-- left out the binary of the Codex command-line program
-  (`node_modules/.pnpm/@openai+codex@<version>-linux-<arch>`, 404 MB). It is
-  the runtime behind OpenClaw's `codex` agent harness, which signs in with an
-  OpenAI subscription. This package reaches its model as an OpenAI-compatible
-  endpoint through the model proxy and never starts it; the harness's own
-  code is untouched, and choosing it would fail with a missing-package error;
+- Debian packages for the bot's desktop: Xvfb, Openbox, xterm, x11vnc,
+  noVNC + websockify, fonts, supervisor, xdotool, `age` (backups) and `tini`;
+- `ddgs==9.16.0`, installed by hash into Hermes's own environment
+  (`/opt/hermes/.venv`). It is the library behind Hermes's own DuckDuckGo
+  search plugin; the release image leaves that optional extra out;
+  <!-- H:plugins/web/ddgs/, H:pyproject.toml:252 -->
+- our scripts and files in `/opt/fugal-bot/`: entrypoint, start script,
+  config renderer, starter files (`seed/`), backup and restore, the one-time
+  OpenClaw migrator, the chain tool `taoq` and its job wrapper, our read-only
+  Bittensor skill, supervisord's config, the Openbox autostart, the noVNC
+  landing page;
+- a root-owned Managed Scope file, `/etc/hermes/config.yaml`, with the locks
+  listed in `SECURITY-NOTES.md`;
+- the user `node` (uid 1000, home `/home/node`), so the data volume, the
+  backup one-shots and the controller's ownership rules stay as they were.
+  Hermes's own `hermes` user (uid 10000) is unused;
 - the image is one layer of files: a last build stage copies the prepared
-  file system into an empty image (`FROM scratch`, `COPY --from`), so the
-  deleted files are not shipped at all and a host unpacks 3 layers instead
-  of 55. Measured locally: 800 MB compressed instead of 1,058 MB, 2.53 GB
-  unpacked instead of 2.94 GB; apart from the Codex binary and one small
-  file of ours, every path, mode, owner and link is the same as before.
-  That stage sets again what the upstream image set (environment, user,
-  version label), and the build stops if upstream's environment differs from
-  the copy in `bot/Dockerfile`. The price: a new version of our image shares
-  no layer with the previous one or with upstream's, so an update downloads
-  all of it.
+  file system into an empty image (`FROM scratch`), sets again every
+  variable the upstream image set, and stops the build if upstream's
+  environment differs from the copy in `bot/Dockerfile`.
 
-Configuration written at every start (`bot/render-config.mjs`; full list and
-reasons in `SECURITY-NOTES.md`): all skill and plugin installs blocked, bundled
-skills off, skill self-learning off, update checks and auto-update off,
-telemetry off, gateway auth delegated to our proxy, model endpoint and Telegram
-from the environment. Optional, from the environment: the agent's name and
-emoji (`agents.entries.<id>.identity`), the accent colour (`ui.seamColor`),
-the model's input kinds, extra request fields
-(`agents.defaults.models["bot/<model>"].params.extra_body`), dreaming off
-(`plugins.entries.memory-core.config.dreaming.enabled`), and a `tools.deny`
-list. All of these are upstream's documented config keys.
+Two upstream defaults are changed by environment, not by code:
+- `HERMES_HOME=/home/node/.hermes` (upstream: `/opt/data`), so all agent state
+  is on the volume;
+- `HERMES_WRITE_SAFE_ROOT=/home/node:/tmp` (upstream: `/opt/data`). Hermes
+  refuses file writes outside this root, so upstream's value would block
+  every write in the bot's home.
+  <!-- H:Dockerfile:507-508, H:agent/file_safety.py:385-486 -->
 
-Upstream behaviour we rely on and checked on v2026.11.6 (re-checked by the smoke test on each upgrade) (the smoke test
-checks each again, so an upgrade that changes one fails it):
+Process layout: `tini` → our entrypoint → supervisord (non-root), which runs
+the desktop and `hermes gateway run`. Upstream's s6 init is not used: its boot
+hook refuses to run as any user but its own.
+<!-- H:docker/stage2-hook.sh; H:Dockerfile:176 copies an s6 shim over /usr/bin/tini, removed before Debian's tini is installed -->
 
-- A workspace that already holds the five files, with a `BOOTSTRAP.md` that
-  differs from upstream's, keeps all of them. The custom `BOOTSTRAP.md` stays
-  "pending" (it is put into the system prompt) until it is deleted, and is
-  not recreated afterwards.
-- `openclaw backup create --verify --json` works while the gateway runs
-  (SQLite stores) and lays files out under `payload/posix/<source path>`.
-- With dreaming disabled, the "Memory Dreaming Promotion" job is not
-  scheduled.
-
-Process layout: supervisord (non-root) runs the desktop and the gateway; the
-gateway is still started through upstream's own `docker-entrypoint.mjs`.
+Configuration written at every start (the renderer; reasons in
+`SECURITY-NOTES.md`): the model endpoint (a named provider pointing at the
+model proxy, with a placeholder key), the model's limits and abilities, the
+Webapp's address and public origin, the trusted proxy, the browser (headed,
+on the bot's screen), approvals from `EXEC_MODE`, the time zone and Telegram.
+All of these are keys Hermes documents in `hermes_cli/config_defaults.py` or
+reads with a default.
 
 ### Why the release image instead of a source build
 
-Upstream's Dockerfile builds with an 8 GB Node heap and runs install scripts
-for about a dozen native dependencies (`allowBuilds` in `pnpm-workspace.yaml`)
-that we have not reviewed. The release image is built by upstream's release
-workflow from the commit above. Before a sealed release we should rebuild from
-source at that commit (or verify upstream's build provenance) so that the image
-is reproducible by us, not only pinned.
+Upstream's Dockerfile builds the web front ends with pnpm and fetches pinned
+tools (uv, Chromium, Node and npm, ffmpeg, ripgrep) through its own package
+manager. The release image is built by upstream's CI from the commit above,
+and its install stamp says so. Before a sealed release we should rebuild from
+source at that commit, or verify upstream's build provenance, so that the
+image is reproducible by us, not only pinned.
+<!-- H:Dockerfile:219-229 (pm ensure uv, chromium, npm, ffmpeg, ripgrep), :324-355 (pnpm frontend build) -->
 
 ### Updating
 
-1. Read the release notes and the security advisories since `v2026.11.7`.
-2. `docker buildx imagetools inspect ghcr.io/openclaw/openclaw:<version>`; put
-   the new index digest in `bot/Dockerfile` and the commit in this file. In
-   the last stage of `bot/Dockerfile`, bring the copied environment
-   (`NODE_VERSION` and the others) and the version label up to date; the
-   build stops and shows the difference if the environment does not match,
-   or if the Codex package is no longer where it is removed.
-3. Start the bot and read `docker compose logs bot` for config errors; run
-   `scripts/smoke.sh`.
+Hermes moves fast (its config schema and web UI change between releases), so
+read before every bump:
+
+1. Read the release notes and the security advisories since `v1.0.4`.
+2. Check every key in `bot/managed-config.yaml` and the renderer against the
+   new `hermes_cli/config_defaults.py`; a renamed key is silently ignored.
+3. Put the new digest in `bot/Dockerfile` and the commit in this file; bring
+   the copied environment in the last build stage up to date (the build stops
+   and shows the difference if it does not match).
+4. Run `scripts/smoke.sh` and `scripts/hosted-test.sh`.
 
 ## Other images and packages
 
@@ -131,21 +125,28 @@ is reproducible by us, not only pinned.
 | Caddy 2.11.9 release archive (only for `compose.cathedral.yaml`, `proxy/Dockerfile.nocap`) | same proxy, on hosts that cannot store file capabilities | SHA-512 of `caddy_2.11.9_linux_{amd64,arm64}.tar.gz` checked in the Dockerfile | Apache-2.0 |
 | Python 3.13 (`python:3.13-alpine`) | password gate and model proxy (both stdlib only), test brain | `python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e` | PSF-2.0 |
 | cloudflared 2026.11.1 (optional `tunnel` profile) | outbound tunnel | `cloudflare/cloudflared@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d` | Apache-2.0 |
-| Node.js 24 + Debian trixie (inside the OpenClaw image) | runtime | via the OpenClaw digest | MIT (Node.js); Debian packages under their own licences |
+| Python, Node.js, git, gcc, docker-cli and other Debian packages (inside the Hermes image) | Hermes's runtime and tools | via the Hermes digest | their own licences |
+| Chromium (Hermes's pinned build under `/opt/hermes/tools/`) | the bot's browser | via the Hermes digest | BSD-3-Clause and others |
+| ddgs 9.16.0 | web search (DuckDuckGo) for Hermes's `web_search` | pinned by sha256 in `bot/Dockerfile` | MIT |
 | noVNC | desktop in the browser | Debian trixie package | MPL-2.0 |
 | websockify | WebSocket bridge for noVNC | Debian trixie package | LGPL-3.0 |
 | x11vnc | VNC server | Debian trixie package | GPL-2.0 |
 | Xvfb (X.Org server) | virtual screen | Debian trixie package | MIT/X11 |
 | Openbox | window manager | Debian trixie package | GPL-2.0 |
 | xterm | terminal | Debian trixie package | MIT/X11 |
-| Chromium | the bot's browser | Debian trixie package | BSD-3-Clause and others (see the package) |
 | supervisor | process manager | Debian trixie package | BSD-style (Repoze) |
+| tini | PID 1 | Debian trixie package | MIT |
 | age 1.2.1 | encrypting backups to a public key | Debian trixie package | BSD-3-Clause |
-| curl | uploading and downloading backups | in the OpenClaw image (Debian trixie package) | curl licence (MIT-style) |
-| async-substrate-interface 2.2.1, cyscale 0.8.0, websockets 17.4, xxhash 4.1.0, aiosqlite 0.22.1 | the chain tool `taoq` (a virtual environment on the image's Python 3.13) | wheels pinned by sha256 in `bot/tools/requirements.txt`; pip 26.3 runs from its wheel (sha256 in `bot/Dockerfile`) and is not kept | MIT, Apache-2.0, BSD-3-Clause, BSD-2-Clause, MIT |
+| curl | uploading and downloading backups | in the Hermes image (Debian package) | curl licence (MIT-style) |
+| async-substrate-interface 2.2.1, cyscale 0.8.0, websockets 17.4, xxhash 4.1.0, aiosqlite 0.22.1 | the chain tool `taoq` (its own virtual environment) | wheels pinned by sha256 in `bot/tools/requirements.txt`; pip runs from its wheel (sha256 in `bot/Dockerfile`) and is not kept | MIT, Apache-2.0, BSD-3-Clause, BSD-2-Clause, MIT |
 
 The Debian packages are installed with `apt-get` during the build and are not
 yet pinned to a snapshot date (see `SECURITY-NOTES.md`, gaps). Their licence
 texts are inside the built image under `/usr/share/doc/<package>/copyright`.
 The Cloudflare quick tunnel is a Cloudflare service with its own terms; it is
 off by default.
+
+Hermes's licence file also holds a notice that forks must not reuse Nous
+Research's Google Cloud OAuth client. This package uses no Google sign-in:
+connectors and the Webapp's OAuth sign-in are switched off
+(`SECURITY-NOTES.md`).
