@@ -21,7 +21,34 @@ import tempfile
 import textwrap
 import unittest
 
-import yaml
+try:
+    import yaml  # PyYAML, where installed (CI, a developer's machine)
+except ImportError:  # the image: Hermes's venv carries ruamel.yaml only (no PyYAML; Step 4 room)
+    class _RuamelSafeYaml:
+        """The three PyYAML names this file uses, on ruamel.yaml's safe loader and dumper."""
+        from ruamel.yaml.error import YAMLError  # noqa: N815
+
+        @staticmethod
+        def safe_load(stream):
+            from ruamel.yaml import YAML
+            return YAML(typ="safe", pure=True).load(stream)
+
+        @staticmethod
+        def safe_dump(data, stream=None, sort_keys=True, allow_unicode=False, default_flow_style=False, **_):
+            import io
+            from ruamel.yaml import YAML
+            y = YAML(typ="safe", pure=True)
+            y.default_flow_style = default_flow_style
+            y.allow_unicode = allow_unicode
+            y.sort_base_mapping_type_on_output = sort_keys
+            buf = io.StringIO()
+            y.dump(data, buf)
+            if stream is None:
+                return buf.getvalue()
+            stream.write(buf.getvalue())
+            return None
+
+    yaml = _RuamelSafeYaml()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("render_config", os.path.join(HERE, "render-config.py"))

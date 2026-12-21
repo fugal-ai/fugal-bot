@@ -236,8 +236,9 @@ hdb() { dc exec -T bot python3 -I - "$@" < "$REPO/scripts/hermes-db.py" 2>/dev/n
 brain_log() { dc logs brain 2>&1; }
 # rendered <python expression on c>: a value of the user config.yaml the renderer wrote.
 rendered() { dc exec -T bot sh -c 'cd /opt/hermes && /opt/hermes/.venv/bin/python -c "
-import json, os, sys, yaml
-c = yaml.safe_load(open(os.path.join(os.environ[\"HERMES_HOME\"], \"config.yaml\"))) or {}
+import json, os, sys
+from ruamel.yaml import YAML
+c = YAML(typ=\"safe\").load(open(os.path.join(os.environ[\"HERMES_HOME\"], \"config.yaml\"))) or {}
 print(json.dumps(eval(sys.argv[1], {\"c\": c}), separators=(\",\", \":\")))
 " "$0"' "$1" 2>&1 | tail -1; }
 # agent_env <NAME>: that variable in the running agent's own environment (supervisord's
