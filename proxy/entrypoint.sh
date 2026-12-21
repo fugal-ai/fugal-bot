@@ -5,12 +5,13 @@
 #   PUBLIC_HOSTNAME empty -> plain HTTP (meant for 127.0.0.1 only).
 # Addresses are overridable for the all-host-network layout (compose.cathedral.yaml).
 set -eu
-# Idle upstream connections to Hermes (uvicorn: 5 s keep-alive) are dropped by the proxy first, so
-# a request is never sent on a connection Hermes is closing ("EOF" -> 502; Step 4 room: 1 in 900
-# under an HTTP/2 burst).
+# Idle upstream connections to Hermes (uvicorn: 5 s keep-alive) are dropped by the proxy first, and
+# a GET that meets a connection Hermes closed ("EOF") is tried again instead of answered 502
+# (Step 4 room: 1-2 in 1,500 asset requests under an HTTP/2 burst; Caddy retries GETs only).
 HERMES_TRANSPORT="transport http {
 				keepalive 3s
-			}"
+			}
+			lb_retries 2"
 LISTEN_PORT="${PROXY_LISTEN_PORT:-8443}"
 LISTEN_HOST="${PROXY_LISTEN_HOST:-}"
 HEALTH_PORT="${PROXY_HEALTH_PORT:-8081}"
