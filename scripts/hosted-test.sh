@@ -750,7 +750,8 @@ try: print(json.loads(sys.argv[1])["id"])
 except Exception: print("")' "${cjob:-null}")
 owner_texts() { python3 -I -c 'import json,sys; print(json.dumps([m.get("text") or "" for m in json.loads(sys.argv[1] or "[]") if m.get("chat_id") == int(sys.argv[2])]))' "$(tg "$TG/test/sent")" "$TG_OWNER" 2>/dev/null; }
 n_watch() { python3 -I -c 'import json,sys; print(sum("Watching from now" in t for t in json.loads(sys.argv[1] or "[]")))' "$(owner_texts)"; }
-c0=$(fc_calls); bc0=$(fc_botchat_calls); w0=$(n_watch); at0=$(fc_job_field "$cjid" 'j.get("last_run_at")')
+cronrun_calls() { brain_log | grep -a -c '\[brain\] cronrun -> '; }
+c0=$(fc_calls); bc0=$(fc_botchat_calls); cr0=$(cronrun_calls); w0=$(n_watch); at0=$(fc_job_field "$cjid" 'j.get("last_run_at")')
 tg -X POST --data-binary "Run the champion watch now: job $cjid" "$TG/test/message?from=$TG_OWNER" >/dev/null
 fc_wait_run "$cjid" "$at0" || true
 w1=$w0
@@ -760,8 +761,11 @@ echo "Champion watch run: last_status=$(fc_job_field "$cjid" 'j.get("last_status
 python3 -I -c 'import json,sys; t=[x for x in json.loads(sys.argv[1] or "[]") if "Watching from now" in x]; print("delivered on Telegram:", (t[-1] if t else "")[:300].replace("\n", " | "))' "$(owner_texts)"
 check "Telegram report delivery: the Champion watch's first check arrived in the owner's Telegram chat (messages with it: $w0 -> $w1)" \
   test "${w1:-0}" -gt "${w0:-0}"
-check "... with no model call for the report: $(( $(fc_calls) - c0 )) calls (the 2 of the asking turn), $(( $(fc_botchat_calls) - bc0 )) Bot Chat turns" \
-  test "$(( $(fc_calls) - c0 ))" = 2 -a "$(( $(fc_botchat_calls) - bc0 ))" = 0
+# A "run now" asked on Telegram is dispatched in the background, and Hermes hands its completion
+# back to that chat as one more turn (the cronrun kind); a scheduled run has no asking chat.
+check "... with no model call for the report: $(( $(fc_calls) - c0 )) calls (the 2 of the asking turn), $(( $(fc_botchat_calls) - bc0 )) Bot Chat turns; the manual run's completion notice: $(( $(cronrun_calls) - cr0 )) turn(s)" \
+  test "$(( $(fc_calls) - c0 ))" = 2 -a "$(( $(fc_botchat_calls) - bc0 ))" = 0 -a "$(( $(cronrun_calls) - cr0 ))" -le 1
+echo "the model's view of the turns since the request:"; brain_log | grep -a -E '\[brain\] (kind=|last message:)' | tail -n 10 | cut -c1-220 | sed 's/^/    /'
 check "... recorded as ok, delivered without an error" \
   bash -c '[ "$0" = ok ] && { [ "$1" = None ] || [ -z "$1" ]; }' "$(fc_job_field "$cjid" 'j.get("last_status")')" "$(fc_job_field "$cjid" 'j.get("last_delivery_error")')"
 

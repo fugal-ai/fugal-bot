@@ -483,6 +483,12 @@ def request_kind(req):
         return "title"
     if req.get("tools") and users and CRON_TURN.search(users[-1][:300]):
         return "botchat"
+    # Hermes's notice that a manual run ("run now" from a chat that can take a detached result,
+    # e.g. Telegram) has finished: an async-delegation completion re-entering as a fresh turn
+    # (H:tools/cronjob_tools.py _try_dispatch_background_run). Counted apart from chat turns.
+    last = text_of(msgs[-1].get("content")) if msgs else ""
+    if req.get("tools") and "Manual run of cron job" in last:
+        return "cronrun"
     return "chat" if req.get("tools") else "other"
 
 
@@ -529,12 +535,16 @@ class H(BaseHTTPRequestHandler):
         # One line per request: the tests count kinds and sum prompt tokens per kind (T9).
         log(f"kind={kind} prompt_tokens={prompt_tokens} max_tokens={maxt} extra_fields="
             + (json.dumps(extra, separators=(",", ":"))[:400] if extra else "none"))
+        tail = (req.get("messages") or [{}])[-1]
+        log(f"last message: role={tail.get('role')} " + json.dumps(text_of(tail.get("content"))[:100]))
         log(f"request bytes={len(raw)} system_chars={len(system)} skills_list_bytes={len(skills_list(system).encode())} "
             f"reference_text={'yes' if any(m in everything for m in REFERENCE_MARKS) else 'no'}")
         if DUMP:
             log("dump", everything)
         if kind == "title":
             action = text(json.dumps({"title": "Scripted smoke test chat"}))
+        elif kind == "cronrun":
+            action = text("Noted: the run has finished.")
         elif kind == "other":
             action = text("Scripted auxiliary answer.")
         else:
