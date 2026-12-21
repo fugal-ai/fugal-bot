@@ -230,6 +230,26 @@ ${SITE} {
 			path_regexp ^/api/(messaging/platforms/[^/]+|tools/toolsets/[^/]+)/?\$
 		}
 		respond @agentSetupWrite "not available in Fugal Bot" 403
+		# Settings pages that save into ~/.hermes/.env or auth.json: API keys, a
+		# tool set's keys, a memory provider's keys, custom model endpoints (their
+		# key goes to .env), the gateway's backend move, the credential pool. The
+		# bot's keys come only from the controller, and the next start moves both
+		# files aside, so a key saved here would vanish after a restart. Also MCP
+		# servers (adding, editing, testing, signing in, removing): an MCP
+		# server's command can fetch and run outside code; a reviewed list comes
+		# later, by config. Reading stays open: the pages render.
+		@agentSettingsWrite {
+			method PUT POST PATCH DELETE
+			path_regexp ^/api/(env|tools/toolsets/[^/]+/env|memory/providers/[^/]+/config|providers/custom-endpoints(/[^/]+)?|gateway/migrate/backends/(apply|restore)|credentials/pool(/.*)?|mcp(/.*)?)/?\$
+		}
+		respond @agentSettingsWrite "not available in Fugal Bot" 403
+		# Every method: Nous cloud machines and agents, messaging DM pairing (off by
+		# the Managed Scope anyway), and importing a backup or a profile archive
+		# (they would replace the bot's config, memory and keys outside the
+		# controller's restore). The Webapp reads pairing silently and cloud
+		# machines only on their own settings panel.
+		@agentElsewhere path_regexp ^/api/((cloud|pairing)(/.*)?|(ops/import|ops/import-upload|profiles/import)/?)\$
+		respond @agentElsewhere "not available in Fugal Bot" 403
 		@sameOrigin expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
 		request_header @sameOrigin Origin "${UI_ORIGIN}"
 		# The bot's desktop (noVNC + websocket), watch and take over.

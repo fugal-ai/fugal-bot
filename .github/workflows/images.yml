@@ -69,6 +69,11 @@ jobs:
           python3 -I bot/test_taoq_job.py
           python3 -I bot/test_migrate_openclaw.py
 
+      # The proxy's Caddyfile in the pinned Caddy image, --network none: valid in four
+      # modes, and the refused Webapp routes get 403 with stub upstreams.
+      - name: Unit tests (proxy rules)
+        run: sh scripts/proxy-rules-test.sh
+
       # python3, curl, GNU tar; a stand-in for age when the runner has none.
       - name: Unit tests (backup and restore)
         run: bash bot/test_backup_restore.sh
