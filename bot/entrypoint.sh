@@ -40,9 +40,10 @@ if ! LC_ALL=C grep -qxE '[A-Za-z0-9_-]{43}' "$TOKEN_FILE" || [ "$(wc -l < "$TOKE
 fi
 
 # VNC password (VncAuth): generated once, kept on the volume (mode 600), never
-# logged. x11vnc requires it; our noVNC page at /desktop/ (only reachable past
-# the password gate) gets it in the URL fragment, which browsers never send to
-# the server, so it is not in any log. VNC passwords are at most 8 characters.
+# logged. x11vnc requires it. The noVNC landing page at /desktop/ (baked into the
+# image, only reachable past the password gate) reads it through a link in its
+# root-owned web root and hands it to noVNC in the URL fragment, which browsers
+# never send to the server. VNC passwords are at most 8 characters.
 mkdir -p "$HOME/.vnc"
 VNC_PASSWORD_FILE="$HOME/.vnc/password.txt"
 if [ ! -s "$VNC_PASSWORD_FILE" ]; then
@@ -50,17 +51,6 @@ if [ ! -s "$VNC_PASSWORD_FILE" ]; then
 fi
 chmod 600 "$VNC_PASSWORD_FILE"
 export VNC_PASSWORD_FILE
-# noVNC web root with a landing page that carries the password in the fragment.
-rm -rf /tmp/novnc-web && cp -r /usr/share/novnc /tmp/novnc-web
-vncpw=$(cat "$VNC_PASSWORD_FILE")
-target="vnc.html?autoconnect=1&amp;resize=scale&amp;reconnect=1&amp;path=desktop/websockify#password=${vncpw}"
-cat > /tmp/novnc-web/index.html <<HTML
-<!doctype html><meta charset="utf-8"><title>Bot desktop</title>
-<meta name="referrer" content="no-referrer">
-<meta http-equiv="refresh" content="0; url=${target}">
-<a href="${target}">Open the bot's desktop</a>
-HTML
-unset vncpw target
 
 # Hermes's runtime state names processes of the container that wrote it (after a restart, a
 # restore or a recreate it is another container's). Hermes clears these only in its own s6 boot
@@ -87,6 +77,8 @@ if [ "${SEED_WORKSPACE:-}" = "1" ]; then
   node /opt/fugal-bot/seed-workspace.mjs
 fi
 
+# Also run by start-hermes.sh before every gateway start; here so that a bad setting stops the
+# container at once, with the reason in its log.
 /opt/hermes/.venv/bin/python -I /opt/fugal-bot/render-config.py
 
 exec /usr/bin/supervisord -c /etc/fugal-bot/supervisord.conf

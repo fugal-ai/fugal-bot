@@ -20,9 +20,10 @@
 
 # Hermes Agent v1.0.4 (nousresearch/hermes-agent:v1.0.4), multi-arch index
 # digest; /opt/hermes/install-stamp.json: commit 3158e0779add..., dirty false,
-# source ci (checked below). MIT licence, Nous Research.
-ARG HERMES_IMAGE=nousresearch/hermes-agent@sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b
-FROM ${HERMES_IMAGE} AS prep
+# source ci (checked below). MIT licence, Nous Research. Written out here and in
+# the image-id and labels below (no build argument: a different base must change
+# all three, and the provenance check, in one reviewed commit).
+FROM nousresearch/hermes-agent@sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b AS prep
 
 USER root
 WORKDIR /
@@ -40,13 +41,14 @@ sys.exit(0 if ok else "unexpected Hermes build: see the line above")'
 # packages (the upstream base is debian:trixie). Upstream puts a shim at
 # /usr/bin/tini that starts s6; it is removed first, so the package's tini is
 # the one PID 1 runs. No apt chromium: Hermes ships a sha256-pinned Chromium
-# (/etc/hermes/chromium-executable-path). NOTE: apt is not yet pinned to a
-# snapshot date; a sealed release must pin it via snapshot.debian.org.
+# (/etc/hermes/chromium-executable-path). fonts-noto-cjk: Chinese, Japanese
+# and Korean pages render as boxes without it (spike). NOTE: apt is not yet
+# pinned to a snapshot date; a sealed release must pin it via snapshot.debian.org.
 RUN rm -f /usr/bin/tini \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       xvfb x11vnc novnc python3-websockify openbox xterm x11-utils x11-xserver-utils xdotool \
-      fonts-dejavu-core fonts-liberation supervisor procps less nano file \
+      fonts-dejavu-core fonts-liberation fonts-noto-cjk supervisor procps less nano file \
       age curl ca-certificates tini \
  && rm -rf /var/lib/apt/lists/* \
  && tini --version && age --version && curl --version | head -1 \
@@ -108,12 +110,14 @@ RUN if getent passwd 1000 >/dev/null || getent group 1000 >/dev/null; then \
  && install -d -o 1000 -g 1000 -m 0700 /home/node \
  && install -d -m 1777 /tmp/.X11-unix
 
-# Managed Scope: root-owned, read-only to the bot. No /etc/hermes/.env.
+# Managed Scope: root-owned, read-only to the bot. config.yaml (locks) and .env
+# (variables Hermes applies last, over the process environment and ~/.hermes/.env:
+# no wildcard grants, config backend "file", write roots, no bundled skills).
 COPY --chown=root:root managed-config.yaml /etc/hermes/config.yaml
+COPY --chown=root:root managed.env /etc/hermes/.env
 RUN chown -R root:root /etc/hermes \
  && chmod -R go-w /etc/hermes \
- && chmod 0755 /etc/hermes && chmod 0644 /etc/hermes/config.yaml \
- && test ! -e /etc/hermes/.env
+ && chmod 0755 /etc/hermes && chmod 0644 /etc/hermes/config.yaml /etc/hermes/.env
 
 COPY --chown=root:root supervisord.conf /etc/fugal-bot/supervisord.conf
 COPY --chown=root:root entrypoint.sh start-hermes.sh healthcheck.sh backup.sh restore.sh render-config.py migrate-openclaw.py seed-workspace.mjs seed-history.json /opt/fugal-bot/
@@ -122,6 +126,15 @@ COPY --chown=root:root seed/ /opt/fugal-bot/seed/
 COPY --chown=root:root skills/ /opt/fugal-bot/skills/
 COPY --chown=root:root tools/taoq.py /opt/fugal-bot/tools/taoq.py
 COPY --chown=root:root openbox-autostart /etc/xdg/openbox/autostart
+# The noVNC web root, root-owned (the agent may write /tmp, so it is not built there at start):
+# Debian's noVNC, our landing page, and a link to the per-volume VNC password it reads.
+# An empty, root-owned "bundle": Hermes copies no skills into ~/.hermes/skills.
+COPY --chown=root:root novnc-index.html /tmp/novnc-index.html
+RUN cp -r /usr/share/novnc /opt/fugal-bot/novnc-web \
+ && install -m 0644 /tmp/novnc-index.html /opt/fugal-bot/novnc-web/index.html && rm -f /tmp/novnc-index.html \
+ && ln -s /home/node/.vnc/password.txt /opt/fugal-bot/novnc-web/vnc-password \
+ && chown -R root:root /opt/fugal-bot/novnc-web && chmod -R go-w,a+rX /opt/fugal-bot/novnc-web \
+ && install -d -o root -g root -m 0755 /opt/fugal-bot/no-bundled-skills
 RUN chmod 0755 /opt/fugal-bot /opt/fugal-bot/*.sh /opt/fugal-bot/bin /opt/fugal-bot/bin/* /opt/fugal-bot/seed \
       /etc/xdg/openbox/autostart /opt/fugal-bot/tools/taoq.py \
  && chmod 0644 /opt/fugal-bot/*.py /opt/fugal-bot/*.mjs /opt/fugal-bot/*.json /opt/fugal-bot/seed/* \
@@ -182,11 +195,14 @@ RUN env | grep -E '^(PATH|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE|PLAYWRIGHT_BR
 # volume (mounted by compose). Nothing secret is baked into this image.
 # HERMES_WRITE_SAFE_ROOT: the agent's file tools may write under the bot's home
 # and /tmp (upstream's /opt/data would block every write there).
-# HERMES_BUNDLED_SKILLS: only our own skills, never Hermes's bundled set.
+# HERMES_BUNDLED_SKILLS: an empty directory, so Hermes syncs no writable copy of
+# any skill into ~/.hermes/skills (ours is read in place from /opt/fugal-bot/skills,
+# skills.external_dirs). /etc/hermes/.env pins the same values.
 ENV HOME=/home/node \
     HERMES_HOME=/home/node/.hermes \
     HERMES_WRITE_SAFE_ROOT=/home/node:/tmp \
-    HERMES_BUNDLED_SKILLS=/opt/fugal-bot/skills \
+    HERMES_BUNDLED_SKILLS=/opt/fugal-bot/no-bundled-skills \
+    HERMES_OPTIONAL_SKILLS=/opt/fugal-bot/no-bundled-skills \
     DISPLAY=:1 \
     TZ=UTC \
     DO_NOT_TRACK=1
@@ -203,7 +219,7 @@ ARG BUILD_DATE=unknown
 RUN { /opt/hermes/.venv/bin/python -I -c 'import json; p = json.load(open("/etc/hermes/image-provenance.json")); print("hermes", p["version"], p.get("revision") or "")'; \
       echo "base sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b"; \
       echo "revision ${GIT_REVISION}"; \
-      echo "files $(cat /opt/fugal-bot/*.sh /opt/fugal-bot/*.py /etc/fugal-bot/supervisord.conf /etc/hermes/config.yaml | sha256sum | cut -c1-16)"; \
+      echo "files $(cat /opt/fugal-bot/*.sh /opt/fugal-bot/*.py /etc/fugal-bot/supervisord.conf /etc/hermes/config.yaml /etc/hermes/.env | sha256sum | cut -c1-16)"; \
     } > /etc/fugal-bot/image-id \
  && chmod 0644 /etc/fugal-bot/image-id && cat /etc/fugal-bot/image-id
 LABEL org.opencontainers.image.title="fugal-bot" \
