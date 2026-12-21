@@ -417,7 +417,7 @@ if [ "$SEED_TEST" = 1 ]; then
     check "new data directory: SOUL.md, USER.md, AGENTS.md and BOOTSTRAP.md were seeded" \
       bash -c 'for f in SOUL.md USER.md AGENTS.md BOOTSTRAP.md; do grep -q -E "(^|[ ,])$f=written" <<< "$0" || exit 1; done' "$SEED_LOG"
     soul=$(bot_sh "cat $HH/SOUL.md" 2>&1)
-    check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only, J4)" \
+    check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only)" \
       bash -c '[[ "$0" == *"$1"* && "$0" == *"$2"* && "$0" != *"{{"* ]]' "$soul" "$BOT_DISPLAY_NAME" "$BOT_EMOJI"
     boot=$(bot_sh 'cat /home/node/workspace/BOOTSTRAP.md' 2>&1)
     check "BOOTSTRAP.md: the first message opens with the bot's name and emoji, says it never asks for a seed phrase or private key, and offers the daily briefing for the wallet the owner signed in with" \

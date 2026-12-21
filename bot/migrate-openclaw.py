@@ -372,7 +372,7 @@ def openclaw_session_messages():
     # ~/.openclaw/agents/main/agent/openclaw-agent.sqlite (scripts/
     # first-conversation.sh reads it), but its tables are not known here. This
     # looks for one table with a role, a text and a session column; anything
-    # else is skipped (J2: chats may start fresh).
+    # else is skipped (old chats may be left behind: the bot may start fresh).
     """
     path = os.path.join(OPENCLAW, "agents", "main", "agent", "openclaw-agent.sqlite")
     con, tmp = sqlite_copy(path)

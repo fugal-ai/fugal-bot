@@ -7,7 +7,7 @@
 set -eu
 # Idle upstream connections to Hermes (uvicorn: 5 s keep-alive) are dropped by the proxy first, and
 # a GET that meets a connection Hermes closed ("EOF") is tried again instead of answered 502
-# (Step 4 room: 1-2 in 1,500 asset requests under an HTTP/2 burst; Caddy retries GETs only).
+# (measured in a test room: 1-2 in 1,500 asset requests under an HTTP/2 burst; Caddy retries GETs only).
 HERMES_TRANSPORT="transport http {
 				keepalive 3s
 			}

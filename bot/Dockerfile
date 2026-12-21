@@ -153,7 +153,7 @@ COPY --chown=root:root openbox-autostart /etc/xdg/openbox/autostart
 # and Google as the default search engine keeps a connection to www.google.com open even on
 # about:blank (/async/folae prefetch). With this policy, plus NetworkTimeServiceQuerying among the
 # disabled features (bot/render-config.py), an open Chromium on about:blank reached no host at
-# all. DuckDuckGo matches the bot's own web_search backend (J7).
+# all. DuckDuckGo matches the bot's own web_search backend (ddgs).
 COPY --chown=root:root chromium-policy.json /etc/opt/chrome_for_testing/policies/managed/fugal-bot.json
 RUN chown -R root:root /etc/opt/chrome_for_testing \
  && chmod 0755 /etc/opt /etc/opt/chrome_for_testing /etc/opt/chrome_for_testing/policies /etc/opt/chrome_for_testing/policies/managed \

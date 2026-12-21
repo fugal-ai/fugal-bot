@@ -57,7 +57,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class GateServer(ThreadingHTTPServer):
     """The proxy asks the gate once per request (forward_auth). A page that loads dozens of files at
     once over HTTP/2 (the Hermes Webapp's lazy chunks) opened more connections than Python's default
-    listen backlog of 5 holds: the rest timed out and the proxy answered 502 (Step 4 room).
+    listen backlog of 5 holds: the rest timed out and the proxy answered 502 (seen in a test room).
 
     Each connection is served by a thread of its own, and the container allows 64 tasks
     (compose.yaml: pids_limit). Under such a burst more threads were asked for than that: Python

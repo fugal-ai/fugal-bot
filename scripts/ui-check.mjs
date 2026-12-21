@@ -4,7 +4,7 @@
 // driving Hermes's own pinned Chromium), pointed at the proxy like a browser:
 //   docker run --rm -i -e UI_BASE -e ACCESS_PASSWORD -e UI_MESSAGE ... --entrypoint node <ui-runner image> --input-type=module - < scripts/ui-check.mjs
 // Each check prints "PASS  D18 <item>: ..." or "FAIL  D18 <item>: ...", where
-// <item> names the release test it belongs to (DESIGN D18):
+// <item> names the release test it belongs to:
 //   D18 webapp-origin       same-origin requests pass, another Origin gets 403 at the proxy
 //   D18 webapp-no-login     the Webapp opens behind the gate with no Hermes login page
 //   D18 webapp-no-onboarding  no first-run wizard covers the chat
@@ -231,7 +231,7 @@ async function openFramed(context, page) {
   try {
     await frame.locator(COMPOSER).first().waitFor({ state: "visible", timeout: 60000 });
   } catch (e) {
-    // Say what the frame shows instead, so the failure explains itself (Step 4 room).
+    // Say what the frame shows instead, so the failure explains itself.
     const f = page.frame({ name: "fugalbot" }) || frame;
     const text = await f.locator("body").innerText().catch((x) => `(no body: ${x.message})`);
     console.log(`      framed chat did not open; frame at ${f.url()}; it shows: ${JSON.stringify(text.slice(0, 600))}`);
@@ -333,10 +333,10 @@ async function main() {
   const cookie = await login();
   const u = new URL(BASE);
 
-  // The proxy's Origin rule (DESIGN §5.4 step 3), before anything reaches Hermes.
+  // The proxy's Origin rule (a request from another origin is refused), before anything reaches Hermes.
   // The probe calls BASE (the proxy itself, not the TLS edge in front of it in hosted mode), so
   // "same origin" is BASE's own origin; the bot's public origin there is a cross-origin request
-  // to this address, which the proxy rightly refuses (Step 4 room).
+  // to this address, which the proxy rightly refuses.
   const same = await originProbe(cookie, u.origin);
   const none = await originProbe(cookie, "");
   const other = await originProbe(cookie, "https://evil.example");

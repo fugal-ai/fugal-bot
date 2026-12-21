@@ -15,7 +15,7 @@
 # The services share one network namespace instead of the real host network
 # (scripts/hosted-test.compose.yaml), and GATE_SSO=on.
 #
-# Checks (those that belong to a release test of DESIGN D18 are named "D18 <item>:"):
+# Checks (those that belong to a release test are named "D18 <item>:"):
 # sign-in by a one-time token posted as a form, the password refused, the
 # sign-in token files outside the home directory and in no log, a chat round
 # trip through the agent API (model hermes-agent, X-Hermes-Session-Id) with the
@@ -37,7 +37,7 @@
 # conversation and one schedule, takes a hot (format 1) backup, and the new
 # image restores it into an empty DATA_DIR and migrates it at its first start:
 # identity, memory and the schedule survive, old chats are exported or skipped
-# as J2 allows, and a second start changes nothing.
+# (either is allowed), and a second start changes nothing.
 #
 # NOT run here: the "tunnel" service (a Cloudflare named tunnel needs a real
 # token). Its definition is only checked with `docker compose config`.
@@ -93,7 +93,7 @@ WALLET=5GbydRVj98hQZvR2cf4t8WtcoUVjAuJykxxuqauiJpJqwB7m
 TAOQ_MODE=${HOSTED_TEST_TAOQ:-live}
 EDGE="${PROJECT}-sso-edge"
 UI_IMG=${UI_IMAGE:-fugal-bot-ui-runner:test}
-HH=/home/node/.hermes   # HERMES_HOME in the bot (DESIGN §2)
+HH=/home/node/.hermes   # HERMES_HOME in the bot
 
 HT=$(mktemp -d "${TMPDIR:-/tmp}/fugal-bot-hosted-test.XXXXXX") || exit 1
 chmod 700 "$HT"
@@ -231,7 +231,7 @@ except urllib.error.HTTPError: pass' 2>/dev/null && return 0
   done
   echo "the object store did not start"; return 1
 }
-# The starter files where Hermes reads them (DESIGN §6.1).
+# The starter files where Hermes reads them (SOUL.md and memories/USER.md in HERMES_HOME, the rest in the workspace).
 SEED_PATHS="$HH/SOUL.md $HH/memories/USER.md /home/node/workspace/AGENTS.md /home/node/workspace/BOOTSTRAP.md"
 seedfiles() { dc exec -T bot sh -c "sha256sum $SEED_PATHS 2>&1"; }
 seedlog() { dc logs bot 2>&1 | grep -a 'workspace seed:' | tail -1 | sed 's/.*workspace seed: //'; }
@@ -248,7 +248,7 @@ print(json.dumps(eval(sys.argv[1], {\"c\": c}), separators=(\",\", \":\")))
 # agent_env <NAME>: that variable in the running agent's own environment (supervisord's
 # program, not `docker exec`), or empty; NO-AGENT-PROCESS when the gateway is not found.
 # The gateway's command line is `python -P -c <code> gateway run` (Hermes's bin/hermes shim) and
-# its comm "hermes": `pgrep -f "hermes gateway run"` matched only this exec's own shell (Step 4).
+# its comm "hermes": `pgrep -f "hermes gateway run"` matched only this exec's own shell.
 agent_env() { dc exec -T bot sh -c '
 p=$(for d in /proc/[0-9]*; do
   [ "$(stat -c %u "$d" 2>/dev/null)" = 1000 ] && [ "$(cat "$d/comm" 2>/dev/null)" = hermes ] || continue
@@ -427,7 +427,7 @@ check "D18 health: api_server /health says \"status\": \"ok\", the Webapp's /api
 layout=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" hermes-auth home proxy modelproxy 2>&1' | tr '\n' ' ')
 check "DATA_DIR layout: $layout" test "$layout" = "hermes-auth 0:1000 750 home 1000:1000 700 proxy 1001:1001 700 modelproxy 1002:1002 700 "
 toks=$(as_root 'cd /t/data && stat -c "%n %u:%g %a" proxy/hermes.token hermes-auth/hermes.token 2>&1 | tr "\n" " "; cmp -s proxy/hermes.token hermes-auth/hermes.token && echo same; grep -c -E "^[A-Za-z0-9_-]{43}$" proxy/hermes.token')
-check "the sign-in token (DESIGN §2): two copies, 0400, the proxy's and the bot's user, the same 43-character value ($toks)" \
+check "the sign-in token: two copies, 0400, the proxy's and the bot's user, the same 43-character value ($toks)" \
   test "$toks" = "proxy/hermes.token 1001:1001 400 hermes-auth/hermes.token 1000:1000 400 same
 1"
 # token_nowhere: the token is in no container log, in no docker inspect of the proxy or the bot,
@@ -444,7 +444,7 @@ rc_off=$(rendered 'c.get("telegram")'); tg_env=$(agent_env TELEGRAM_ALLOWED_USER
 check "Telegram off: no telegram section in config.yaml, no allowlist in the agent's environment ($rc_off, '${tg_env}')" \
   test "$rc_off" = null -a -z "$tg_env"
 cfgv=$(rendered '[c["model"]["provider"], c["providers"]["bot"]["base_url"], c["providers"]["bot"]["key_env"], c["webapp"]["host"], c["webapp"]["port"], c["approvals"]["mode"], c["approvals"]["cron_mode"], c["terminal"]["cwd"]]')
-check "rendered config.yaml (DESIGN §4.5): provider bot at the model proxy, key by name only, Webapp on 127.0.0.1:9120, EXEC_MODE=full approvals, cwd the workspace ($cfgv)" \
+check "rendered config.yaml: provider bot at the model proxy, key by name only, Webapp on 127.0.0.1:9120, EXEC_MODE=full approvals, cwd the workspace ($cfgv)" \
   test "$cfgv" = '["bot","http://127.0.0.1:9001/v1","MODEL_API_KEY","127.0.0.1",9120,"off","approve","/home/node/workspace"]'
 
 # ---- sign-in -------------------------------------------------------------------
@@ -534,7 +534,7 @@ pf "$uiout"
 check "the browser checks ran to the end" bash -c '[[ "$0" == *"D18 desktop: "* && "$0" == *"GATE_LOGIN_URL"* ]]' "$uiout"
 docker rm -f "$EDGE" >/dev/null 2>&1
 check "after all those conversations the four starter files are exactly as seeded" test -n "$SEED_SUMS0" -a "$(seedfiles)" = "$SEED_SUMS0"
-check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only, J4)" \
+check "SOUL.md carries the bot's name and emoji (Hermes has no name setting; branding is config-only)" \
   bash -c '[[ "$0" == *"$1"* && "$0" == *"$2"* ]]' "$(bot_sh "cat $HH/SOUL.md")" "$NAME" "$EMOJI"
 
 # ---- backups -------------------------------------------------------------------
@@ -673,7 +673,7 @@ check "D18 memory: the agent was started once in this container (no crash and re
 # Telegram user id in TELEGRAM_ALLOWED_USER_IDS, which the entrypoint exports as
 # TELEGRAM_ALLOWED_USERS), with the Bot API of the "telegram" stub
 # (scripts/telegram-stub.py) in place of api.telegram.org: the renderer maps the
-# test-only TELEGRAM_API_ROOT to telegram.extra.base_url (DESIGN §4.6; Hermes
+# test-only TELEGRAM_API_ROOT to telegram.extra.base_url (Hermes
 # adds the /bot path to a bare URL, H:plugins/platforms/telegram/telegram_network.py:621).
 # The message goes the real way: the stub's getUpdates, Hermes's Telegram
 # adapter, the agent, cronjob_manage, the reply by sendMessage.
@@ -770,7 +770,7 @@ check "... recorded as ok, delivered without an error" \
   bash -c '[ "$0" = ok ] && { [ "$1" = None ] || [ -z "$1" ]; }' "$(fc_job_field "$cjid" 'j.get("last_status")')" "$(fc_job_field "$cjid" 'j.get("last_delivery_error")')"
 
 
-# ---- the upgrade from OpenClaw (D18 upgrade-from-openclaw; DESIGN §9) -------------
+# ---- the upgrade from OpenClaw (D18 upgrade-from-openclaw) -----------------------
 # The previous release runs in a room of its own: its compose files, its bot and
 # proxy images, its scripted model (OpenClaw's tools). It has a first conversation
 # and one schedule, the owner edits SOUL.md, and it takes a hot backup: format 1.
@@ -883,7 +883,7 @@ except Exception: print("")' "$mjob")
     bash -c 'python3 -I -c "import json,sys; j=json.loads(sys.argv[1]); s=j.get(\"schedule\") or {}; sys.exit(0 if s.get(\"expr\")==\"0 8 * * *\" and j.get(\"no_agent\") is True and j.get(\"deliver\")==\"bot-chat\" else 1)" "$0" && [[ "$1" == *taoq-job* ]]' \
     "${mjob:-null}" "$(bot_sh "cat $HH/scripts/$mscript" 2>/dev/null)"
   chats=$(bot_sh 'grep -rl "HERON-55" /home/node/workspace/old-chats 2>/dev/null | head -1' 2>&1)
-  # J2: exported (old-chats/ holds the old conversation and the marker counts the files),
+  # Old chats: exported (old-chats/ holds the old conversation and the marker counts the files),
   # or skipped (no old-chats/ and the marker's old_chats.skipped gives the reason). Nothing else passes.
   j2=$(python3 -I -c 'import json,sys
 m = json.loads(sys.argv[1]).get("old_chats") if sys.argv[1].lstrip().startswith("{") else None
@@ -891,7 +891,7 @@ exported = bool(sys.argv[2]); dir_there = sys.argv[3] == "yes"
 if exported and isinstance(m, dict) and isinstance(m.get("exported"), int) and m["exported"] >= 1: print("exported")
 elif not exported and not dir_there and isinstance(m, dict) and isinstance(m.get("skipped"), str) and m["skipped"].strip(): print("skipped")
 else: print("neither: " + json.dumps(m)[:200])' "$marker" "$chats" "$(bot_sh 'test -d /home/node/workspace/old-chats && echo yes || echo no')" 2>&1)
-  check "D18 upgrade-from-openclaw: old chats as J2 says: $j2" bash -c '[ "$0" = exported ] || [ "$0" = skipped ]' "$j2"
+  check "D18 upgrade-from-openclaw: old chats exported or skipped: $j2" bash -c '[ "$0" = exported ] || [ "$0" = skipped ]' "$j2"
   check "D18 upgrade-from-openclaw: ~/.openclaw was moved aside to ~/.openclaw-archive-*" \
     bot_sh 'test ! -e /home/node/.openclaw && ls -d /home/node/.openclaw-archive-* >/dev/null 2>&1'
   check "D18 upgrade-from-openclaw: AGENTS.md is the Hermes one (names cronjob_manage)" bot_sh 'grep -q cronjob_manage /home/node/workspace/AGENTS.md'
