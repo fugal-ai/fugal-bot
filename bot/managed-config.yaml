@@ -66,9 +66,12 @@ dashboard:
   oauth: {client_id: "", portal_url: ""}
   basic_auth: {username: ""}
 
-# --- Telegram: only the allow-listed owner; a stranger's message gets no answer, no pairing code ---
+# --- Telegram: only the allow-listed owner (TELEGRAM_ALLOWED_USERS, set by start-hermes.sh); a
+# stranger's message gets no answer and no pairing code, and nobody is let in by a wildcard ---
 telegram:
   unauthorized_dm_behavior: "ignore"
+gateway:
+  allow_all_users: false
 
 # --- self-learning on, first-party only: skills the agent writes go to ~/.hermes/skills ---
 skills:

@@ -1,11 +1,20 @@
 #!/bin/sh
-# Bot container entrypoint (runs as uid 1000 "node"; never root).
+# Bot container entrypoint (runs as uid 1000 "node"; never root). PID 1 is tini.
+# Lays out the volume, checks the sign-in token, migrates an OpenClaw data directory once, seeds the
+# workspace, renders the Hermes config, then hands over to supervisord (desktop + Hermes).
+# Any failure stops the start here: the container exits, restarts, and the log says why.
 set -eu
 umask 077
 
+: "${HERMES_HOME:=$HOME/.hermes}"
+export HERMES_HOME
+
 # The persistent volume is mounted at /home/node. First start: lay it out.
-mkdir -p "$HOME/.openclaw" "$HOME/workspace" "$HOME/Desktop" "$HOME/.config"
+mkdir -p "$HERMES_HOME/memories" "$HERMES_HOME/skills" "$HERMES_HOME/scripts" "$HERMES_HOME/cron" \
+  "$HOME/workspace" "$HOME/Desktop" "$HOME/.config"
 [ -e "$HOME/Desktop/workspace" ] || ln -s "$HOME/workspace" "$HOME/Desktop/workspace"
+# Hermes's runtime directory (XDG_RUNTIME_DIR): container-scoped, never on the volume.
+mkdir -p /tmp/hermes-runtime && chmod 700 /tmp/hermes-runtime
 
 # OpenAI-compatible clients want some key. This container only ever gets a
 # placeholder: the real key stays in the modelproxy service, which replaces
@@ -17,12 +26,23 @@ export NOVNC_LISTEN
 : "${DESKTOP_GEOMETRY:=1280x800}"
 export DESKTOP_GEOMETRY
 
+# The sign-in token (one per data directory, made by volume-init outside the bot's home, mounted
+# read-only). The proxy presents it to Hermes's Webapp and agent API; start-hermes.sh reads it.
+# Never printed.
+TOKEN_FILE=/run/hermes-auth/hermes.token
+if [ ! -s "$TOKEN_FILE" ]; then
+  echo "[fugal-bot] $TOKEN_FILE is missing or empty: run 'docker compose up volume-init' (it makes the sign-in token); not starting" >&2
+  exit 1
+fi
+if ! LC_ALL=C grep -qxE '[A-Za-z0-9_-]{43}' "$TOKEN_FILE" || [ "$(wc -l < "$TOKEN_FILE")" -gt 1 ]; then
+  echo "[fugal-bot] $TOKEN_FILE is not one 43-character token; not starting" >&2
+  exit 1
+fi
+
 # VNC password (VncAuth): generated once, kept on the volume (mode 600), never
-# logged. x11vnc requires it; OpenClaw's built-in Desktop panel refuses an
-# unauthenticated VNC server and reads it from this file; our noVNC page at
-# /desktop/ (only reachable past the password gate) gets it in the URL
-# fragment, which browsers never send to the server, so it is not in any log.
-# VNC passwords are at most 8 characters.
+# logged. x11vnc requires it; our noVNC page at /desktop/ (only reachable past
+# the password gate) gets it in the URL fragment, which browsers never send to
+# the server, so it is not in any log. VNC passwords are at most 8 characters.
 mkdir -p "$HOME/.vnc"
 VNC_PASSWORD_FILE="$HOME/.vnc/password.txt"
 if [ ! -s "$VNC_PASSWORD_FILE" ]; then
@@ -42,25 +62,31 @@ cat > /tmp/novnc-web/index.html <<HTML
 HTML
 unset vncpw target
 
-# "No config file yet" is how a brand-new data directory is recognised, so
-# this is decided before render-config.mjs writes one.
-new_data=0
-[ -e "${OPENCLAW_CONFIG_PATH:-$HOME/.openclaw/openclaw.json}" ] || new_data=1
+# Hermes's runtime state names processes of the container that wrote it (after a restart, a
+# restore or a recreate it is another container's). Hermes clears these only in its own s6 boot
+# (hermes_cli/container_boot.py), which this image does not use. One bot = one container = one
+# gateway on this volume, and supervisord starts it only after this script, so this is safe.
+rm -f "$HERMES_HOME/gateway.pid" "$HERMES_HOME/cron.pid" "$HERMES_HOME/processes.json" \
+  "$HERMES_HOME/gateway_state.json"
 
-# Optional starter files for the agent's workspace (identity, house rules, the
-# first-conversation script). Must run before render-config.mjs (same reason).
-# A file is only ever replaced while it is still exactly what an image wrote;
-# edited files are kept (see seed-workspace.mjs).
+# An OpenClaw data directory (a restored format-1 backup, or a room switched in place): move the
+# owner's identity, notes and schedules into Hermes, once (migrate-openclaw.py; it writes a marker
+# and archives ~/.openclaw). A failure stops the start.
+if [ -e "$HOME/.openclaw/openclaw.json" ] && [ ! -e "$HERMES_HOME/.fugal-migrated-from-openclaw" ]; then
+  echo "[fugal-bot] OpenClaw data found: migrating it to Hermes (once)"
+  if ! /opt/hermes/.venv/bin/python -I /opt/fugal-bot/migrate-openclaw.py; then
+    echo "[fugal-bot] the OpenClaw migration failed (see above); not starting" >&2
+    exit 1
+  fi
+fi
+
+# Starter files for the agent (identity, house rules, the first-conversation script). A file is
+# only ever replaced while it is still exactly what an image wrote; edited files are kept (see
+# seed-workspace.mjs). Before the renderer: no config file yet is how a new data directory is told.
 if [ "${SEED_WORKSPACE:-}" = "1" ]; then
   node /opt/fugal-bot/seed-workspace.mjs
 fi
 
-node /opt/fugal-bot/render-config.mjs
-
-# A new data directory has nothing for `openclaw doctor --fix` to migrate or
-# repair: mark it as made by this image, so start-gateway.sh skips doctor.
-if [ "$new_data" = 1 ] && [ -s /etc/fugal-bot/image-id ]; then
-  cp /etc/fugal-bot/image-id "$HOME/.openclaw/fugal-doctor.ok"
-fi
+/opt/hermes/.venv/bin/python -I /opt/fugal-bot/render-config.py
 
 exec /usr/bin/supervisord -c /etc/fugal-bot/supervisord.conf
