@@ -60,7 +60,11 @@ for f in "${CF[@]}"; do FILES+=(-f "$f"); done
 DC=(docker compose -p "$PROJECT" "${ENVF[@]}" "${FILES[@]}")
 envval() { local v; v=$(printenv "$1"); [ -n "$v" ] && { echo "$v"; return; }; grep -E "^$1=" .env | tail -1 | cut -d= -f2-; }
 BASE="http://127.0.0.1:${PORT}"
-JAR=$(mktemp); KEYFILE=$(mktemp); chmod 600 "$KEYFILE"; trap 'rm -f "$JAR" "$KEYFILE"' EXIT
+# shellcheck source=scripts/mem-sample.sh
+. scripts/mem-sample.sh
+mem_bot_id() { "${DC[@]}" ps -q bot; }
+JAR=$(mktemp); KEYFILE=$(mktemp); MEMS=$(mktemp); chmod 600 "$KEYFILE"
+trap 'mem_sample_stop; rm -f "$JAR" "$KEYFILE" "$MEMS"' EXIT
 KEEP=0; FRESH=0
 for a in "$@"; do case "$a" in --keep) KEEP=1 ;; --fresh) FRESH=1 ;; esac; done
 HH=/home/node/.hermes   # HERMES_HOME in the bot (DESIGN §2)
@@ -769,6 +773,8 @@ u4=$(usage)
 "${DC[@]}" down || true
 "${DC[@]}" up -d || exit 1
 check "D18 restart: healthy again after restart" wait_healthy
+# D18 memory, where the cgroup cannot tell the peak (gVisor): sampled from here to the check.
+mem_sample_start "$MEMS" mem_bot_id
 login >/dev/null
 if [ "$RAN_TOOLS" = 1 ]; then
   file2=$(bot_sh 'cat /home/node/workspace/smoke-file.txt' 2>&1)
@@ -858,7 +864,9 @@ fi
 step "D18 memory: the bot's container stayed under BOT_MEM_LIMIT"
 mem=$("${DC[@]}" exec -T bot python3 -I - < scripts/mem-check.py 2>&1); rc=$?
 echo "cgroup: $mem"
-check "D18 memory: cgroup read (v2 or v1), no process killed for memory, the peak under the limit ($mem)" test "$rc" = 0
+mem_sample_stop
+memv=$(mem_verdict "$mem" "$rc"); rc=$?
+check "D18 memory: no process killed for memory, the peak under the limit ($memv)" test "$rc" = 0
 starts=$("${DC[@]}" logs bot 2>&1 | grep -a -c "spawned: 'hermes'")
 check "D18 memory: the agent was started once since the restart (no crash and restart: $starts)" test "$starts" = 1
 

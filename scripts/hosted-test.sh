@@ -132,7 +132,12 @@ as_root() { docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add D
 in_home() { docker run --rm --network none --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
   -v "$DATA/home:/h:ro" --entrypoint sh "$BRAIN_IMG" -c "$1" 2>&1; }
 
+# shellcheck source=scripts/mem-sample.sh
+. "$REPO/scripts/mem-sample.sh"
+mem_bot_id() { dc ps -q bot; }
+
 cleanup() {
+  mem_sample_stop
   if [ "$KEEP" = 1 ]; then
     echo "(kept: project $PROJECT, directory $HT; remove with: docker compose -p $PROJECT down -v, then delete the directory as root)"
     return
@@ -621,6 +626,8 @@ wait_mem
 dc up -d --no-build 2>&1 | tail -3
 check "bot and proxy healthy" wait_healthy
 START2=$HEALTHY_S
+# D18 memory, where the cgroup cannot tell the peak (gVisor): sampled from here to the check.
+mem_sample_start "$HT/tmp/mem-samples" mem_bot_id
 rm -f "$JAR"
 code=$(sso_post "$(token)")
 check "a fresh token signs in (got $code)" test "$code" = 303
@@ -646,15 +653,19 @@ jnum() { jget "$@"; }
 FC_NAME=$NAME FC_EMOJI=$EMOJI FC_WALLET=$WALLET FC_TAOQ_MODE=$TAOQ_MODE first_conversation
 
 # ---- the bot's container after the conversations ----------------------------------
-# Memory (cgroup v2: the peak and any OOM kills inside the container), agent
-# restarts (supervisord's program "hermes"), and errors in Hermes's own logs.
+# Memory (the cgroup's peak and OOM kills inside the container; where gVisor's
+# cgroup v1 has neither, the use sampled since the restore with Docker's OOMKilled
+# flag and restart count: scripts/mem-sample.sh), agent restarts (supervisord's
+# program "hermes"), and errors in Hermes's own logs.
 step "D18 memory: the bot's container after the conversations: memory, agent restarts, errors"
 mem=$(dc exec -T bot python3 -I - < "$REPO/scripts/mem-check.py" 2>&1); mrc=$?
 echo "    cgroup: $mem"
+mem_sample_stop
+memv=$(mem_verdict "$mem" "$mrc"); mrc=$?
 hm_starts=$(dc logs bot 2>&1 | grep -a -c "spawned: 'hermes'")
 dc logs bot 2>&1 | grep -a -E "exited: hermes|Killed|out of memory|MemoryError|Traceback|FATAL" | tail -12 | cut -c1-300 | sed 's/^/    /'
 bot_sh "grep -a -h -i -E 'memoryerror|traceback|fatal' $HH/logs/*.log 2>/dev/null | tail -12 | cut -c1-300" 2>&1 | sed 's/^/    log: /'
-check "D18 memory: cgroup read (v2 or v1), no process killed for memory, the peak under the limit ($mem)" test "$mrc" = 0
+check "D18 memory: no process killed for memory, the peak under the limit ($memv)" test "$mrc" = 0
 check "D18 memory: the agent was started once in this container (no crash and restart: $hm_starts)" test "$hm_starts" = 1
 
 # ---- a schedule asked for on Telegram ----------------------------------------------
