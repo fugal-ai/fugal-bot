@@ -516,7 +516,15 @@ class Migrate(unittest.TestCase):
     def test_without_hermes_job_store_scripts_are_written_and_jobs_listed(self):
         f = self.f
         f.cron_store([(oc_job("Subnet watch", "taoq subnet 70 --watch --text"), True)])
-        r = self.ok(f.run(src=os.path.join(self.tmp.name, "nowhere")))
+        # A job store that fails to import, first on sys.path. A merely missing source directory
+        # is not enough: in the image, Hermes's venv already has /opt/hermes on sys.path
+        # (site-packages/hermes-agent.pth), so the real job store would load from there.
+        broken = os.path.join(self.tmp.name, "broken-src")
+        os.makedirs(os.path.join(broken, "cron"))
+        open(os.path.join(broken, "cron", "__init__.py"), "w").close()
+        with open(os.path.join(broken, "cron", "jobs.py"), "w") as fh:
+            fh.write('raise ImportError("TEST ONLY: no job store")\n')
+        r = self.ok(f.run(src=broken))
         self.assertIn("cannot be loaded", r.stderr)
         self.assertTrue(f.exists(".hermes/scripts/subnet-watch.sh"))
         self.assertEqual(f.marker()["jobs"]["pending"], ["Subnet watch"])
