@@ -1,39 +1,46 @@
-// SEED_WORKSPACE=1: put our starter files into the agent's workspace, and keep
-// them current. Run by entrypoint.sh BEFORE render-config.mjs and before
-// OpenClaw starts.
+// SEED_WORKSPACE=1: put our starter files where Hermes reads them, and keep
+// them current. Run by entrypoint.sh AFTER migrate-openclaw.py (if that ran)
+// and BEFORE render-config.py and Hermes start.
 //
-//   IDENTITY.md   who the agent is (name, emoji)
-//   SOUL.md       two lines on tone
-//   USER.md       what is known about the user (the public wallet address)
-//   AGENTS.md     house rules (ask first, no wallet secrets, be economical)
-//   BOOTSTRAP.md  the script for the first conversation; the agent deletes it
-//                 when that conversation is done
+//   SOUL.md       $HERMES_HOME/SOUL.md: who the agent is (name, emoji) and
+//                 its tone. Hermes reads it from HERMES_HOME.
+//   USER.md       $HERMES_HOME/memories/USER.md: what is known about the user
+//                 (the public wallet address), as Hermes's memory entries
+//                 (separated by a line holding only "§").
+//   MEMORY.md     $HERMES_HOME/memories/MEMORY.md: created empty if missing,
+//                 never changed after that (Hermes's memory tool owns it).
+//   AGENTS.md     ~/workspace/AGENTS.md: house rules (ask first, no wallet
+//                 secrets, be economical, schedules). Hermes reads it from
+//                 the session's working directory.
+//   BOOTSTRAP.md  ~/workspace/BOOTSTRAP.md: the script for the first
+//                 conversation; the agent deletes it when that conversation
+//                 is done
 //
 // Rules:
-//   - A missing file is written (BOOTSTRAP.md: see below).
+//   - A missing file is written (BOOTSTRAP.md and MEMORY.md: see below).
 //   - A file that exists is replaced by this image's version ONLY if its
 //     content is still exactly what we shipped: the SHA-256 recorded when we
-//     wrote it (~/.openclaw/fugal-seed.json), or any earlier shipped template
+//     wrote it ($HERMES_HOME/fugal-seed.json), or any earlier shipped template
 //     (seed-history.json) rendered with this bot's values. That is how
 //     improved guidance reaches bots made by an older image. A file the user
 //     (or the agent) changed in any way is never touched again: their edits
-//     always win.
-//   - BOOTSTRAP.md is written only into a brand-new data directory (no
-//     OpenClaw config file yet). Once the agent has deleted it (retired), it
-//     is never written again, and a restored backup carries the config file,
-//     so a restore does not bring the first conversation back either. A
-//     BOOTSTRAP.md that is still there and unedited is updated like the rest.
-//   - OpenClaw (v2026.11.6) keeps files it finds: it only writes its own
-//     templates for files that are missing, and it leaves a BOOTSTRAP.md that
-//     differs from its stock one in place until it is deleted.
-//   - They are short on purpose. OpenClaw sends every one of these files to
-//     the model with EVERY request, so each line costs input tokens for the
-//     life of the bot (BOOTSTRAP.md: until it is deleted).
+//     always win. (Hermes's memory tool rewrites USER.md whenever the agent
+//     adds a fact, so from then on it counts as edited.)
+//   - BOOTSTRAP.md is written only into a brand-new data directory: no
+//     Hermes config, no OpenClaw config, no migration marker. Once the agent
+//     has deleted it (retired), it is never written again, and a restored
+//     backup carries the config file, so a restore does not bring the first
+//     conversation back either. A BOOTSTRAP.md that is still there and
+//     unedited is updated like the rest.
+//   - They are short on purpose: Hermes sends SOUL.md, the memory files and
+//     AGENTS.md to the model with every request, so each line costs input
+//     tokens for the life of the bot (BOOTSTRAP.md: until it is deleted).
 //
 // Template variables: {{NAME}} (BOT_DISPLAY_NAME), {{EMOJI}} (BOT_EMOJI),
 // {{OWNER_WALLET}} (OWNER_WALLET_SS58: the PUBLIC Bittensor address the owner
 // signed in with; not a secret). {{#X}}...{{/X}} is kept only when X is set,
-// {{^X}}...{{/X}} only when it is not.
+// {{^X}}...{{/X}} only when it is not. migrate-openclaw.py renders the same
+// way (keep the two in step).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,10 +48,25 @@ import path from "node:path";
 const env = process.env;
 const seedDir = env.SEED_DIR || "/opt/fugal-bot/seed";
 const historyPath = env.SEED_HISTORY || path.join(path.dirname(seedDir), "seed-history.json");
-const workspace = env.OPENCLAW_WORKSPACE_DIR || "/home/node/workspace";
-const cfgPath = env.OPENCLAW_CONFIG_PATH || "/home/node/.openclaw/openclaw.json";
-const statePath = path.join(path.dirname(cfgPath), "fugal-seed.json");
-const NAMES = ["IDENTITY.md", "SOUL.md", "USER.md", "AGENTS.md", "BOOTSTRAP.md"];
+const home = env.HOME || "/home/node";
+const hermesHome = env.HERMES_HOME || path.join(home, ".hermes");
+const workspace = env.FUGAL_WORKSPACE || path.join(home, "workspace");
+const statePath = path.join(hermesHome, "fugal-seed.json");
+// What makes a data directory "not new" (see BOOTSTRAP.md above).
+const NOT_NEW = [
+  path.join(hermesHome, "config.yaml"),
+  path.join(hermesHome, ".fugal-migrated-from-openclaw"),
+  path.join(home, ".openclaw", "openclaw.json"),
+];
+// name: the seed template (bot/seed/<name>) and its key in seed-history.json
+// and fugal-seed.json; dest: where Hermes reads it.
+const FILES = [
+  { name: "SOUL.md", dest: path.join(hermesHome, "SOUL.md") },
+  { name: "USER.md", dest: path.join(hermesHome, "memories", "USER.md") },
+  { name: "AGENTS.md", dest: path.join(workspace, "AGENTS.md") },
+  { name: "BOOTSTRAP.md", dest: path.join(workspace, "BOOTSTRAP.md"), onlyNew: true },
+];
+const EMPTY = [{ name: "MEMORY.md", dest: path.join(hermesHome, "memories", "MEMORY.md") }];
 
 // One line, no characters that would change the structure of a Markdown
 // prompt file, at most `max` whole characters.
@@ -94,17 +116,16 @@ function put(dest, text, replace) {
   fs.renameSync(tmp, dest);
 }
 
-const fresh = !fs.existsSync(cfgPath);
-fs.mkdirSync(workspace, { recursive: true });
+const fresh = !NOT_NEW.some((p) => fs.existsSync(p));
 const done = [];
-for (const name of NAMES) {
-  const dest = path.join(workspace, name);
+for (const { name, dest, onlyNew } of FILES) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   const text = render(fs.readFileSync(path.join(seedDir, name), "utf8"));
   const want = sha(text);
   // lstat: a dangling symlink also counts as "there".
   const st = fs.lstatSync(dest, { throwIfNoEntry: false });
   if (!st) {
-    if (name === "BOOTSTRAP.md" && !fresh) {
+    if (onlyNew && !fresh) {
       done.push(`${name}=skipped (not a new data directory)`);
       continue;
     }
@@ -136,6 +157,16 @@ for (const name of NAMES) {
   put(dest, text, true);
   nextState.files[name] = { sha256: want };
   done.push(`${name}=updated`);
+}
+for (const { name, dest } of EMPTY) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+  if (fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
+  try {
+    put(dest, "", false);
+    done.push(`${name}=written`);
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+  }
 }
 
 try {
