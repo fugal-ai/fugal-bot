@@ -9,11 +9,17 @@ LISTEN_PORT="${PROXY_LISTEN_PORT:-8443}"
 LISTEN_HOST="${PROXY_LISTEN_HOST:-}"
 HEALTH_PORT="${PROXY_HEALTH_PORT:-8081}"
 GATE="${GATE_UPSTREAM:-gate:9000}"
-GATEWAY="${GATEWAY_UPSTREAM:-bot:18789}"
+GATEWAY="${GATEWAY_UPSTREAM:-bot:9120}"     # Hermes Webapp (web chat)
+API="${API_UPSTREAM:-bot:8642}"             # Hermes api_server (/v1/*)
 DESKTOP="${DESKTOP_UPSTREAM:-bot:6080}"
-# Verified same-origin browser Origins are rewritten to this value; the bot's
-# render-config.mjs always allows it. Same variable and default on both sides.
+# Verified same-origin browser Origins are rewritten to this value, and the
+# agent's requests carry its host as Host: the bot sets webapp.public_url to it.
+# Same variable and default on both sides.
 UI_ORIGIN="${CONTROL_UI_ORIGIN:-https://bot.invalid}"
+if ! printf '%s' "$UI_ORIGIN" | grep -Eqx 'https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?'; then
+  echo "[proxy] CONTROL_UI_ORIGIN must be an origin like https://bot.invalid; refusing to start" >&2; exit 2
+fi
+UI_HOST="${UI_ORIGIN#*://}"
 BIND="${BIND_ADDRESS:-127.0.0.1}"
 case "$BIND" in 127.0.0.1|localhost|::1|"[::1]") LOOPBACK=1 ;; *) LOOPBACK=0 ;; esac
 if [ -z "${ACCESS_PASSWORD:-}" ]; then
@@ -24,6 +30,62 @@ if [ "$LOOPBACK" = 0 ] && [ "${#ACCESS_PASSWORD}" -lt 12 ]; then
 fi
 if [ "$LOOPBACK" = 0 ] && [ -z "${PUBLIC_HOSTNAME:-}" ] && [ "${ALLOW_PUBLIC_HTTP:-}" != "yes" ]; then
   echo "[proxy] refusing plain HTTP on a non-loopback address; set PUBLIC_HOSTNAME (or ALLOW_PUBLIC_HTTP=yes)" >&2; exit 2
+fi
+
+# ---- the agent's sign-in token ----------------------------------------------------
+# One random value per data directory, made by the volume-init service (compose.yaml):
+# <data>/proxy/hermes.token, owned by this user, mode 0400. The bot gets a copy of
+# its own outside its home. The proxy adds it to every request it passes to the
+# agent, after the gate has let the request through, so the owner signs in once
+# (at the gate) and never sees Hermes's own sign-in page. The value is written
+# only into the Caddyfile under /tmp (a tmpfs, this user only): never logged,
+# never in the environment.
+TOKEN_FILE="${HERMES_TOKEN_FILE:-/data/hermes.token}"
+if [ ! -r "$TOKEN_FILE" ]; then
+  echo "[proxy] the agent's sign-in token ($TOKEN_FILE) is missing or unreadable (volume-init makes it); refusing to start" >&2; exit 2
+fi
+TOKEN=$(cat "$TOKEN_FILE")
+if [ "${#TOKEN}" -ne 43 ] || ! printf '%s' "$TOKEN" | grep -Eqx '[A-Za-z0-9_-]{43}'; then
+  echo "[proxy] the agent's sign-in token ($TOKEN_FILE) is not 43 URL-safe characters; refusing to start" >&2; exit 2
+fi
+# How the token reaches the Webapp. "bearer" (default): Authorization: Bearer.
+# "session-token": the X-Hermes-Session-Token header (Hermes reads it only on a
+# request with no Hermes cookie, which is why every Cookie header is removed below).
+# Only for a test of the fallback; not an .env setting.
+case "${HERMES_AUTH_STYLE:-bearer}" in
+  bearer) WEBAPP_AUTH="header_up Authorization \"Bearer ${TOKEN}\"
+			header_up -X-Hermes-Session-Token" ;;
+  session-token) WEBAPP_AUTH="header_up -Authorization
+			header_up X-Hermes-Session-Token \"${TOKEN}\"" ;;
+  *) echo "[proxy] HERMES_AUTH_STYLE must be 'bearer' or 'session-token'; refusing to start" >&2; exit 2 ;;
+esac
+# Header rules for every request passed to the agent (Webapp and api_server): the
+# client's own credentials and cookies never reach it (the gate's cookie has done
+# its job by then), nor do Hermes's cookies reach the browser, and identity and
+# path-prefix headers come only from here.
+AGENT_HEADERS="header_up -Cookie
+			header_up -X-Forwarded-User
+			header_up -X-Forwarded-Prefix
+			header_down -Set-Cookie"
+
+# ---- the agent API (/v1/*) ---------------------------------------------------------
+# ENABLE_OPENAI_API (as in the bot: anything but "false" is on): the
+# OpenAI-compatible API of Hermes's api_server, behind the gate like everything
+# else, with the same token as its API key. api_server refuses any browser Origin
+# not on its own list, so the Origin (already checked below) is removed.
+if [ "${ENABLE_OPENAI_API:-true}" = "false" ]; then
+  V1_ROUTE="handle /v1/* {
+			respond 404
+		}"
+else
+  V1_ROUTE="handle /v1/* {
+			reverse_proxy ${API} {
+				header_up Authorization \"Bearer ${TOKEN}\"
+				header_up -X-Hermes-Session-Token
+				header_up -Origin
+				${AGENT_HEADERS}
+			}
+		}"
 fi
 
 if [ -n "${PUBLIC_HOSTNAME:-}" ]; then
@@ -72,6 +134,7 @@ case "$(printf '%s' "${GATE_SSO:-}" | tr 'A-Z' 'a-z')" in
   *) echo "[proxy] GATE_SSO must be 'on' or 'off'; refusing to start" >&2; exit 2 ;;
 esac
 
+umask 077   # the Caddyfile holds the token
 cat > /tmp/Caddyfile <<CADDY
 {
 	admin off
@@ -126,26 +189,79 @@ ${SITE} {
 			header_up X-Gate-Client-IP {client_ip}
 			copy_headers X-Gate-User>X-Forwarded-User
 		}
-		# Same-origin check is done HERE (the browser's Origin must equal the
-		# address it is talking to), then the origin is normalised so the
-		# gateway accepts it whatever public name we are reached by (local,
-		# PUBLIC_HOSTNAME, or a random tunnel URL). Cross-site origins pass
-		# through unchanged and the gateway rejects them.
-		@sameorigin expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
-		request_header @sameorigin Origin "${UI_ORIGIN}"
-		# Profile pictures: the owner's profile has none (its only "email" is the
-		# sign-in id), so the gateway answered 503 on every page load, or would
-		# look the id up on gravatar.com. 404 is the UI's "no picture: show
-		# initials". Answered only after the gate let the request through.
-		@userAvatar path_regexp ^/api/users/[^/]+/avatar$
-		respond @userAvatar 404
+		# Origin guard, done HERE: a browser's Origin must equal the address it is
+		# talking to (local, PUBLIC_HOSTNAME, a tunnel's name, or the hosted
+		# bot's public name), else 403. A same-origin Origin is then normalised
+		# to CONTROL_UI_ORIGIN, which the agent accepts whatever public name we
+		# are reached by. Requests without an Origin (non-browser clients, plain
+		# page loads) pass.
+		@crossOrigin {
+			header Origin *
+			not expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
+		}
+		respond @crossOrigin "cross-origin request refused" 403
+		# The agent's API paths answer only the bot's own pages (or a typed
+		# address). The gate already refuses another site's non-navigation
+		# requests, but lets its pages NAVIGATE here (that is how the frame is
+		# opened), and a navigation carries no Origin. The token added below
+		# would then act for the owner, so a navigation from another site,
+		# same-site ones included (other bots share the domain), to /api or
+		# /v1 is refused. The site's own navigations go to /_gate/sso, then
+		# to / or /desktop/, never here.
+		@foreignApi {
+			path /api /api/* /v1 /v1/*
+			header_regexp Sec-Fetch-Site "^(cross-site|same-site)\$"
+		}
+		respond @foreignApi "cross-site request refused" 403
+		@sameOrigin expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
+		request_header @sameOrigin Origin "${UI_ORIGIN}"
 		# The bot's desktop (noVNC + websocket), watch and take over.
 		redir /desktop /desktop/ 308
 		handle_path /desktop/* {
 			reverse_proxy ${DESKTOP}
 		}
-		# Everything else: the agent's web chat / control UI.
-		reverse_proxy ${GATEWAY}
+		# The agent API (api_server), or 404 when it is switched off.
+		${V1_ROUTE}
+		# The Webapp's chat socket. Behind Hermes's sign-in gate (on, because
+		# webapp.public_url is not a loopback address) a socket ticket minted
+		# with the session token opens nothing (H:hermes_cli/web_session_sockets.py,
+		# ticket_refusal), but ?token= is verified like the bearer. So the
+		# browser's ticket subprotocol is dropped, the token is added to the
+		# query, and the subprotocol the browser asked for is named in the 101
+		# answer (Hermes names none on that path, and a browser that offered one
+		# refuses an answer without it). Neither log shows the token: Caddy logs
+		# the request as the client sent it, and Hermes's listener logs at
+		# warning level.
+		# Only real upgrades; the client's own credentials in the query are
+		# removed first (a refused ticket would end the upgrade before the
+		# token is read).
+		@agentSocket {
+			path /api/ws
+			header_regexp Upgrade "(?i)^websocket\$"
+		}
+		route @agentSocket {
+			@offersGatewayProtocol header Sec-WebSocket-Protocol *hermes-gateway-v1*
+			header @offersGatewayProtocol Sec-WebSocket-Protocol "hermes-gateway-v1"
+			request_header -Sec-WebSocket-Protocol
+			uri query {
+				-ticket
+				-internal
+				-token
+			}
+			rewrite * {path}?{query}&token=${TOKEN}
+			reverse_proxy ${GATEWAY} {
+				header_up Host "${UI_HOST}"
+				header_up -Authorization
+				header_up -X-Hermes-Session-Token
+				${AGENT_HEADERS}
+			}
+		}
+		# Everything else: the agent's Webapp (web chat), websockets included.
+		reverse_proxy ${GATEWAY} {
+			header_up Host "${UI_HOST}"
+			${WEBAPP_AUTH}
+			${AGENT_HEADERS}
+		}
 	}
 }
 CADDY

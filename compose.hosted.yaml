@@ -49,9 +49,12 @@ services:
   #   docker compose start bot
   #
   # The archive is encrypted to BACKUP_AGE_RECIPIENT (an age PUBLIC key; the
-  # private key never enters the room). A backup of the RUNNING bot ("hot")
-  # is not made here: it needs OpenClaw's own export next to the gateway, so
-  # it runs inside the bot's container:
+  # private key never enters the room). Only DATA_DIR/home is backed up: the
+  # agent's sign-in token (DATA_DIR/proxy, DATA_DIR/hermes-auth) is not, and a
+  # room makes its own with volume-init. A backup of the RUNNING bot ("hot")
+  # is not made here: it needs consistent copies of Hermes's live databases
+  # (SQLite's online backup) taken next to the agent, so it runs inside the
+  # bot's container:
   #
   #   docker compose exec -T bot /opt/fugal-bot/backup.sh hot < url.txt
   #
@@ -104,7 +107,7 @@ services:
 
   # One-shot restore: puts a backup back into the bot's home directory with
   # /opt/fugal-bot/restore.sh (bot/restore.sh), as the bot's user. Run it with
-  # the bot stopped (it refuses while the gateway answers) and with the data
+  # the bot stopped (it refuses while the agent answers) and with the data
   # directory empty, or give --force to replace what is there. It reads ONE
   # line from standard input, a presigned GET URL, and the age identity (the
   # PRIVATE key) from a file on the host that is mounted read-only for this
@@ -116,7 +119,9 @@ services:
   #   docker compose run --rm -T restore --force /run/restore/identity.txt < url.txt
   #
   # volume-init runs first, so an empty or missing DATA_DIR gets its layout
-  # (home/ owned by the bot's user) before anything is unpacked. Scratch
+  # (home/ owned by the bot's user, and the agent's sign-in token) before
+  # anything is unpacked. A backup of an OpenClaw bot (format 1) is unpacked
+  # as it is; the bot moves it to Hermes at its next start. Scratch
   # space (the encrypted object plus the decrypted archive) is /tmp in the
   # container's own writable layer, as for the backup.
   restore:

@@ -17,10 +17,50 @@ x-hardening: &hardening
 
 services:
   # Lays out the one volume at every start: home/ for the bot, proxy/ for TLS
-  # state, modelproxy/ for the token counters (each owned by its own user).
+  # state, modelproxy/ for the token counters (each owned by its own user), and
+  # the agent's sign-in token. The token is one random value per volume, made
+  # once and kept: proxy/hermes.token (the proxy's user, 0400), which the proxy
+  # adds to every request it passes to the agent, and an identical copy in
+  # hermes-auth/hermes.token (the bot's user, 0400), mounted read-only into the
+  # bot at /run/hermes-auth. Neither is under home/, so it is in no backup, and
+  # it is never in .env, the environment or a log. A restore runs this first.
   volume-init:
     image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    entrypoint: ["/bin/sh", "-c", "mkdir -p /v/home /v/proxy /v/modelproxy && chown 1000:1000 /v/home && chmod 700 /v/home && chown 1001:1001 /v/proxy && chmod 700 /v/proxy && chown 1002:1002 /v/modelproxy && chmod 700 /v/modelproxy"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+        mkdir -p /v/home /v/proxy /v/modelproxy /v/hermes-auth
+        chown 1000:1000 /v/home && chmod 700 /v/home
+        chown 1001:1001 /v/proxy && chmod 700 /v/proxy
+        chown 1002:1002 /v/modelproxy && chmod 700 /v/modelproxy
+        chown 0:1000 /v/hermes-auth && chmod 750 /v/hermes-auth
+        # proxy/ is writable by the proxy's user, so nothing in it is followed:
+        # the old token is copied without following a link (cp -P), the new
+        # files are made, owned and moded in a root-only folder, and renamed
+        # into place (a rename replaces a link; it never writes through one).
+        w=/v/.volume-init
+        rm -rf /v/.volume-init /v/proxy/hermes.token.new /v/hermes-auth/hermes.token.new
+        mkdir -m 700 "$$w"
+        token_ok() { [ -f "$$1" ] && [ ! -L "$$1" ] || return 1; v=$$(cat "$$1") || return 1; [ "$${#v}" -eq 43 ] && printf '%s' "$$v" | grep -Eqx '[A-Za-z0-9_-]{43}'; }
+        t=/v/proxy/hermes.token
+        a=/v/hermes-auth/hermes.token
+        cp -P "$$t" "$$w/old" 2>/dev/null || true
+        if token_ok "$$w/old"; then
+          mv -f "$$w/old" "$$w/token"
+        else
+          head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' > "$$w/token"
+          token_ok "$$w/token" || { echo "[volume-init] could not make the agent's sign-in token" >&2; exit 1; }
+          echo "[volume-init] made a new sign-in token for the agent"
+        fi
+        cp "$$w/token" "$$w/p" && chown 1001:1001 "$$w/p" && chmod 0400 "$$w/p"
+        cp "$$w/token" "$$w/a" && chown 1000:1000 "$$w/a" && chmod 0400 "$$w/a"
+        if [ -L "$$t" ] || [ -d "$$t" ]; then rm -rf /v/proxy/hermes.token; fi
+        if [ -L "$$a" ] || [ -d "$$a" ]; then rm -rf /v/hermes-auth/hermes.token; fi
+        mv -f "$$w/p" "$$t"
+        mv -f "$$w/a" "$$a"
+        rm -rf /v/.volume-init
     user: "0:0"
     network_mode: none
     cap_drop: [ALL]
@@ -62,6 +102,11 @@ services:
       PROXY_PORT: ${PORT:-8080}
       PROXY_IP: ${FRONT_NET:-10.213.57}.10
       CONTROL_UI_ORIGIN: ${CONTROL_UI_ORIGIN:-https://bot.invalid}   # shared with the proxy
+      # Where Hermes listens: its Webapp (web chat, 9120) and api_server (8642).
+      # The bot's own address on the front network, which only the proxy shares.
+      # Never 0.0.0.0: there Hermes accepts every Host and Origin.
+      WEBAPP_BIND: ${FRONT_NET:-10.213.57}.11
+      API_BIND: ${FRONT_NET:-10.213.57}.11
       DESKTOP_GEOMETRY: ${DESKTOP_GEOMETRY:-1280x800}
       TZ: ${TZ:-UTC}
       # ---- optional: identity, first run, model extras, backups (.env.example) ----
@@ -83,6 +128,13 @@ services:
         target: /home/node
         volume:
           subpath: home
+      # The agent's sign-in token (volume-init), read-only and outside the home.
+      - type: volume
+        source: botdata
+        target: /run/hermes-auth
+        read_only: true
+        volume:
+          subpath: hermes-auth
     networks:
       front:
         ipv4_address: ${FRONT_NET:-10.213.57}.11
@@ -190,6 +242,11 @@ services:
       ALLOW_PUBLIC_HTTP: ${ALLOW_PUBLIC_HTTP:-}
       TUNNEL_IP: ${TUNNEL_NET:-10.213.58}.10
       CONTROL_UI_ORIGIN: ${CONTROL_UI_ORIGIN:-https://bot.invalid}   # shared with the bot
+      # The agent: Hermes's Webapp and api_server at the bot's front address
+      # (WEBAPP_BIND / API_BIND above). The sign-in token is read from /data.
+      GATEWAY_UPSTREAM: ${FRONT_NET:-10.213.57}.11:9120
+      API_UPSTREAM: ${FRONT_NET:-10.213.57}.11:8642
+      ENABLE_OPENAI_API: ${ENABLE_OPENAI_API:-true}   # off: /v1/* answers 404
       # Hosted mode only: with GATE_SSO=on the proxy lets that one origin
       # (and no other) show the bot in a frame.
       GATE_SSO: ${GATE_SSO:-}
@@ -271,8 +328,12 @@ services:
     cpus: 0.1
 
 networks:
-  # bot <-> proxy. Fixed addresses: the gateway trusts identity headers only
-  # from the proxy's address (<FRONT_NET>.10), never from anything else.
+  # bot <-> proxy. Fixed addresses: the agent listens only on the bot's address
+  # here (<FRONT_NET>.11), and trusts forwarded headers only from the proxy's
+  # (<FRONT_NET>.10). Every request also needs the sign-in token, which the
+  # proxy adds. The agent itself (uid 1000) can read its copy of the token in
+  # /run/hermes-auth and reach its own Webapp and API from inside the bot: it is
+  # the owner's own agent, and the boundary is the container (SECURITY-NOTES.md).
   # FRONT_NET / TUNNEL_NET (first three octets) can be changed in .env if these
   # /28 ranges clash with another network on the host.
   front:

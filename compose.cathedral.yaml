@@ -12,15 +12,18 @@
 #
 # Loopback ports used (must be free on the host):
 #   PORT (default 8080) proxy, the one public entry  | 8081 proxy health
-#   9000 password gate | 9001 model proxy | 18789 agent gateway (+ OpenClaw's
-#   own loopback ports just above it, e.g. 18790-18800 for the browser)
-#   6080 noVNC | 5900 VNC | 2000 cloudflared metrics (tunnel URL)
+#   9000 password gate | 9001 model proxy | 9120 agent Webapp (web chat)
+#   8642 agent API (api_server) | 6080 noVNC | 5900 VNC
+#   2000 cloudflared metrics (tunnel URL)
 #
-# Security differences from the default layout: the gateway must accept the
-# proxy's identity header from 127.0.0.1, so ANY process on the host network
-# (including the agent's own shell) could send it; and the model proxy can be
-# called by every process on the host network, not only by the agent (the key
-# itself stays inside the model proxy's container). See SECURITY-NOTES.md.
+# Security differences from the default layout: the agent's Webapp and API
+# listen on 127.0.0.1, so ANY process on the host network can reach them; they
+# still need the sign-in token (DATA_DIR/proxy/hermes.token and its copy in
+# DATA_DIR/hermes-auth, both made by volume-init, outside DATA_DIR/home), which
+# the agent itself can read: it is the owner's own agent reaching its own UI.
+# And the model proxy can be called by every process on the host network, not
+# only by the agent (the key itself stays inside the model proxy's container).
+# See SECURITY-NOTES.md.
 
 # Written out in every service (not as a YAML anchor): Compose 2.33, the
 # version in Cathedral rooms, ignores `!reset` inside a merged anchor.
@@ -41,12 +44,13 @@ services:
     hostname: !reset null   # not allowed together with the host network
     environment:
       MODEL_BASE_URL: http://127.0.0.1:9001/v1   # the model proxy (below)
-      GATEWAY_BIND: loopback
+      WEBAPP_BIND: 127.0.0.1   # Hermes's Webapp, :9120 (never 0.0.0.0)
+      API_BIND: 127.0.0.1      # Hermes's api_server, :8642
       NOVNC_LISTEN: 127.0.0.1:6080
       PROXY_IP: 127.0.0.1
-      PROXY_FROM_LOOPBACK: "true"
     volumes: !override
       - ${DATA_DIR:?set DATA_DIR}/home:/home/node
+      - ${DATA_DIR:?set DATA_DIR}/hermes-auth:/run/hermes-auth:ro   # the sign-in token (volume-init)
     mem_limit: ${BOT_MEM_LIMIT:-4g}
 
   modelproxy:
@@ -79,7 +83,8 @@ services:
       PROXY_LISTEN_PORT: ${PORT:-8080}
       PROXY_HEALTH_PORT: "8081"
       GATE_UPSTREAM: 127.0.0.1:9000
-      GATEWAY_UPSTREAM: 127.0.0.1:18789
+      GATEWAY_UPSTREAM: 127.0.0.1:9120
+      API_UPSTREAM: 127.0.0.1:8642
       DESKTOP_UPSTREAM: 127.0.0.1:6080
       TUNNEL_IP: 127.0.0.1
     volumes: !override
