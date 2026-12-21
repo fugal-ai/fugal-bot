@@ -291,6 +291,8 @@ for sfs in same-site cross-site; do
   code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Sec-Fetch-Site: $sfs" -H 'Sec-Fetch-Mode: navigate' "$BASE/api/auth/me")
   check "webapp-origin: a $sfs navigation to /api, with the cookie, is refused at the proxy (got $code)" test "$code" = 403
 done
+code=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -H "Origin: $BASE" "$BASE/v1/models")
+check "webapp-origin: the agent API answers the bot's own page (the proxy removes the Origin api_server would refuse) (got $code)" test "$code" = 200
 cookies=$(curl -s -o /dev/null -D - -b "$JAR" "$BASE/api/auth/me" | tr -d '\r' | grep -i '^set-cookie:' | grep -i -c 'hermes' || true)
 check "webapp-cookies: no Hermes cookie reaches the browser ($cookies Set-Cookie lines name one)" test "$cookies" = 0
 wsh=$(curl -s -o /dev/null -D - -b "$JAR" --max-time 4 --http1.1 -H "Origin: $BASE" \
