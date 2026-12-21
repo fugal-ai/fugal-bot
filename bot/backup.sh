@@ -174,11 +174,11 @@ for d in "$DATA"/.openclaw-archive-*; do
   fi
 done
 
-# VERIFY-SPIKE: Hermes's image writes /etc/hermes/image-provenance.json with
-# the pyproject version (H:Dockerfile:455-460); check it reads 1.0.4 in the
-# pinned image (the source tree says 0.0.0 outside CI). Missing: null.
+# The Hermes release: install-stamp.json's baseVersion ("1.0.4" in the pinned
+# image; its /etc/hermes/image-provenance.json says "0.0.0", checked in the
+# Step 4 room). Missing: null.
 hermes_version() {
-  "$PY" -I -c 'import json; print(json.load(open("/etc/hermes/image-provenance.json"))["version"])' 2>/dev/null || true
+  "$PY" -I -c 'import json; print(json.load(open("/opt/hermes/install-stamp.json"))["baseVersion"])' 2>/dev/null || true
 }
 HERMES_VERSION=$(hermes_version)
 "$PY" -I -c '

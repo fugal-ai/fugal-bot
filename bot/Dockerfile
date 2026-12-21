@@ -29,12 +29,15 @@ USER root
 WORKDIR /
 
 # The audited upstream code, and nothing else: the build stops if the image's
-# own provenance records say otherwise.
+# own provenance records say otherwise. The release version is install-stamp's
+# baseVersion: /etc/hermes/image-provenance.json says "0.0.0" in the published
+# v1.0.4 image (Step 4 room; its revision is the audited commit).
 RUN python3 -I -c 'import json, sys; \
 s = json.load(open("/opt/hermes/install-stamp.json")); \
 p = json.load(open("/etc/hermes/image-provenance.json")); \
-ok = str(s.get("commit", "")).startswith("3158e0779a") and s.get("dirty") is False and p.get("version") == "1.0.4"; \
-print("hermes", p.get("version"), "commit", str(s.get("commit"))[:12], "dirty", s.get("dirty")); \
+ok = str(s.get("commit", "")).startswith("3158e0779a") and s.get("dirty") is False and s.get("baseVersion") == "1.0.4" \
+  and str(p.get("revision", "")).startswith("3158e0779a"); \
+print("hermes", s.get("baseVersion"), "commit", str(s.get("commit"))[:12], "dirty", s.get("dirty"), "provenance revision", str(p.get("revision"))[:12]); \
 sys.exit(0 if ok else "unexpected Hermes build: see the line above")'
 
 # Desktop, supervisor, backups (age, curl) and a real tini. Debian trixie
@@ -214,9 +217,9 @@ ENV HOME=/home/node \
 ARG GIT_REVISION=unknown
 ARG BUILD_DATE=unknown
 # What this image is: the Hermes version and commit (from upstream's own
-# provenance file), the base digest, our commit, and a hash of our own start
+# install stamp), the base digest, our commit, and a hash of our own start
 # files (a local build has no commit). A tiny layer of its own.
-RUN { /opt/hermes/.venv/bin/python -I -c 'import json; p = json.load(open("/etc/hermes/image-provenance.json")); print("hermes", p["version"], p.get("revision") or "")'; \
+RUN { /opt/hermes/.venv/bin/python -I -c 'import json; s = json.load(open("/opt/hermes/install-stamp.json")); print("hermes", s["baseVersion"], s.get("commit") or "")'; \
       echo "base sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b"; \
       echo "revision ${GIT_REVISION}"; \
       echo "files $(cat /opt/fugal-bot/*.sh /opt/fugal-bot/*.py /etc/fugal-bot/supervisord.conf /etc/hermes/config.yaml /etc/hermes/.env | sha256sum | cut -c1-16)"; \
