@@ -1,0 +1,15 @@
+# TEST ONLY: scripts/smoke.sh inside a real Cathedral room (host network only, no NAT), on top of
+#   compose.yaml : compose.cathedral.yaml : scripts/smoke.compose.yaml
+# The scripted model joins the host network like every other service (a bridge network has no
+# route to the model proxy's host-network namespace there), and the model proxy drops the
+# smoke overlay's internal network. Use with SMOKE_BRAIN_URL=http://127.0.0.1:11500/v1:
+#
+#   DATA_DIR=/work/smoke SMOKE_BRAIN_URL=http://127.0.0.1:11500/v1 \
+#   SMOKE_COMPOSE_FILES=compose.yaml:compose.cathedral.yaml:scripts/smoke.compose.yaml:scripts/room-smoke.compose.yaml \
+#   scripts/smoke.sh --fresh
+services:
+  brain:
+    network_mode: host
+    networks: !reset null
+  modelproxy:
+    networks: !reset null
