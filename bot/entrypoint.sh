@@ -81,4 +81,18 @@ fi
 # container at once, with the reason in its log.
 /opt/hermes/.venv/bin/python -I /opt/fugal-bot/render-config.py
 
+# The Webapp's "Hermes got a new look" splash (for people who used Hermes before its redesign) and
+# its first-time splash cover the chat until dismissed; every browser asks the server for this
+# ledger (a shared UI preference in $HERMES_HOME/ui-preferences.json,
+# H:apps/desktop/src/lib/ui-preferences/keys.ts). Mark both "not applicable" once, only when the
+# bot has no ledger yet, so a later dismissal or choice of the owner is never overwritten.
+( cd /opt/hermes && /opt/hermes/.venv/bin/python -I -c '
+import json, sys
+sys.path.insert(0, "/opt/hermes")
+from hermes_cli.ui_preferences import read_preferences, write_preferences
+key = "hermes.desktop.guidance.v1"
+if key not in (read_preferences().get("values") or {}):
+    write_preferences({key: json.dumps({"renameSplash": "not_applicable", "firstTimeSplash": "not_applicable"})})
+' ) || echo "[fugal-bot] could not pre-set the Webapp splash ledger (the splash will show once)" >&2
+
 exec /usr/bin/supervisord -c /etc/fugal-bot/supervisord.conf
