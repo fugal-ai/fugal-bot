@@ -200,6 +200,19 @@ ${SITE} {
 			not expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
 		}
 		respond @crossOrigin "cross-origin request refused" 403
+		# The agent's API paths answer only the bot's own pages (or a typed
+		# address). The gate already refuses another site's non-navigation
+		# requests, but lets its pages NAVIGATE here (that is how the frame is
+		# opened), and a navigation carries no Origin. The token added below
+		# would then act for the owner, so a navigation from another site,
+		# same-site ones included (other bots share the domain), to /api or
+		# /v1 is refused. The site's own navigations go to /_gate/sso, then
+		# to / or /desktop/, never here.
+		@foreignApi {
+			path /api /api/* /v1 /v1/*
+			header_regexp Sec-Fetch-Site "^(cross-site|same-site)\$"
+		}
+		respond @foreignApi "cross-site request refused" 403
 		@sameOrigin expression \`{http.request.header.Origin} == "https://" + {http.request.hostport} || {http.request.header.Origin} == "http://" + {http.request.hostport}\`
 		request_header @sameOrigin Origin "${UI_ORIGIN}"
 		# The bot's desktop (noVNC + websocket), watch and take over.
@@ -219,11 +232,22 @@ ${SITE} {
 		# refuses an answer without it). Neither log shows the token: Caddy logs
 		# the request as the client sent it, and Hermes's listener logs at
 		# warning level.
-		@agentSocket path /api/ws
+		# Only real upgrades; the client's own credentials in the query are
+		# removed first (a refused ticket would end the upgrade before the
+		# token is read).
+		@agentSocket {
+			path /api/ws
+			header_regexp Upgrade "(?i)^websocket\$"
+		}
 		route @agentSocket {
 			@offersGatewayProtocol header Sec-WebSocket-Protocol *hermes-gateway-v1*
 			header @offersGatewayProtocol Sec-WebSocket-Protocol "hermes-gateway-v1"
 			request_header -Sec-WebSocket-Protocol
+			uri query {
+				-ticket
+				-internal
+				-token
+			}
 			rewrite * {path}?{query}&token=${TOKEN}
 			reverse_proxy ${GATEWAY} {
 				header_up Host "${UI_HOST}"
