@@ -21,7 +21,10 @@ never reached the agent, in one of two hosted runs.
   (and Telegram when it is set). This is configuration. The test suite checks
   it with a capture of the bot's own sockets while it is idle
   (`scripts/idle-egress.py`; passed in a Cathedral room, with the browser
-  closed and open). The desktop browser
+  closed and open). Before the capture the browser is put back on a blank
+  page and the check waits for its connections to the site the test opened
+  to close; only those exact sockets, if still open, are excused, and any new
+  connection fails. The desktop browser
   (Chrome for Testing) gets a root-owned managed policy
   (`bot/chromium-policy.json`: DNS over HTTPS off, DuckDuckGo as default
   search) and `NetworkTimeServiceQuerying` among its disabled features: the

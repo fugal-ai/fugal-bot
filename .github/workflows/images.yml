@@ -79,6 +79,11 @@ jobs:
       - name: Unit tests (report delivery)
         run: python3 -I bot/test_report_delivery.py
 
+      # Stdlib only, loopback only: the idle-egress check's socket-table parsing and filtering,
+      # and its browser reset against a stand-in DevTools endpoint.
+      - name: Unit tests (idle egress)
+        run: python3 -I scripts/test_idle_egress.py
+
       # The proxy's Caddyfile in the pinned Caddy image, --network none: valid in four
       # modes, and the refused Webapp routes get 403 with stub upstreams.
       - name: Unit tests (proxy rules)

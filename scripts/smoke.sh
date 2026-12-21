@@ -45,6 +45,8 @@
 #                             TELEGRAM_BOT_TOKEN); read by compose, never printed
 #   MODEL_BASE_URL / MODEL_NAME / MODEL_SUPPORTS_TOOLS   override .env (configured brain)
 #   SMOKE_IDLE_SECONDS (120)  the idle egress window
+#   SMOKE_IDLE_SETTLE (120)   before it, the longest wait for the browser's connections to the
+#                             site the test opened to close
 #   UI_IMAGE                  the browser runner image (built from scripts/ui-runner)
 # Usage: scripts/smoke.sh [--keep] [--fresh]
 set -uo pipefail
@@ -527,8 +529,12 @@ check "D18 lockdown: no key in \$HERMES_HOME/.env or auth.json (names with a val
 IDLE=${SMOKE_IDLE_SECONDS:-120}
 echo "idle egress: watching the bot's sockets for ${IDLE}s with nobody using it..."
 if [ "$ONE_NETNS" = 1 ]; then allowed=(127.0.0.1); else allowed=(modelproxy); fi
-egress=$("${DC[@]}" exec -T bot python3 -I - "$IDLE" "${allowed[@]}" < scripts/idle-egress.py 2>&1); rc=$?
-echo "$egress" | cut -c1-600
+# The agent opened https://example.com above: the script first puts the browser back on
+# about:blank and waits (up to SMOKE_IDLE_SETTLE seconds) for Chromium's keep-alive to that
+# site to close. Only a socket to it still open when the window starts is excused; a new one fails.
+visited=(); [ "$RAN_TOOLS" = 1 ] && visited=(--visited example.com --settle "${SMOKE_IDLE_SETTLE:-120}")
+egress=$("${DC[@]}" exec -T bot python3 -I - "$IDLE" "${allowed[@]}" "${visited[@]}" < scripts/idle-egress.py 2>&1); rc=$?
+echo "$egress" | cut -c1-900
 check "D18 lockdown: idle egress only the model proxy (no update check, catalogue, telemetry or guest sign-up)" \
   bash -c '[ "$0" = 0 ] && [[ "$1" == *"\"unexpected\": []"* ]]' "$rc" "$egress"
 # ==== end of lockdown =================================================================
