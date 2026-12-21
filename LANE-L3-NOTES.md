@@ -38,7 +38,14 @@ interpreter.) Do not COPY the `test_*` files.
 migrator; falls back to Debian's `python3`), `age`, `curl`, GNU `tar` >= 1.29
 (`--verbatim-files-from`, `--transform`), `gzip`, `sha256sum`, GNU `date -d`, `bash` (Hermes runs
 `.sh` cron scripts with bash, `H:cron/scheduler_script.py:428-437`), `sh`, `sed`, `grep`. `taoq` on
-`PATH` or at `/usr/local/bin/taoq` (for `taoq-job`). backup.sh and restore.sh no longer use `node`.
+`PATH` or at `/usr/local/bin/taoq` (for `taoq-job`), coreutils `timeout` (backup.sh's hard limit).
+backup.sh and restore.sh no longer use `node`. Optional env, defaults are fine and no `.env` key is
+needed: `BACKUP_DB_SECONDS` (120, per database copy), `BACKUP_PLAN_SECONDS` (1800, all copies).
+
+**Stale runtime files at start (L1 entrypoint):** remove `$HERMES_HOME/gateway.pid`, `cron.pid`,
+`processes.json` and `gateway_state.json` before supervisord starts Hermes. Hermes clears them only
+in its own s6 boot (`H:hermes_cli/container_boot.py:44,352-355`), which we bypass; after a restore
+or a restart they name processes of another container. backup.sh leaves them out of backups.
 
 **Directories:** `$HERMES_HOME/scripts` must be writable by uid 1000 (the agent writes job scripts
 there; the migrator creates it 0700 if missing).
@@ -80,8 +87,8 @@ it with `skill_view`.
    a home channel (Telegram's) or nowhere. The memory entry asks the agent to make each job again from
    the user's chat (a few model calls, once). If the spike finds a way to address the Webapp chat, put
    it here and drop that entry.
-5. `backup.sh`: the Bot Desktop browser profile path (`$HERMES_HOME/bot-desktop/browser-profile`) for
-   cache excludes, and `/etc/hermes/image-provenance.json` `version` reading `1.0.4`.
+5. `backup.sh`: `/etc/hermes/image-provenance.json` `version` reading `1.0.4`. (Browser profiles
+   are now left out whole, as Hermes's own backup does, so their path no longer matters.)
 6. That a `write_file` into `~/.hermes/scripts/` is allowed (AGENTS.md step 1); else the agent can use
    `terminal`. That a no-agent job made from the Webapp delivers into that chat (§9 table).
 
@@ -107,5 +114,17 @@ it with `skill_view`.
 7. **Migrated jobs' delivery** (VERIFY-SPIKE 4 above) and the one-time "make them again from the chat"
    entry: not in the design.
 8. **restore.sh output gained `"format":N`** at the end (the controller does not parse it).
+10. **§6.3 backup excludes were wrong in two ways** (found in review): `./.hermes/cache` holds user
+   media (`cache/{images,audio,videos,documents,screenshots,citations,generated}`,
+   `H:hermes_cli/backup.py:118-121`), now kept; and walking every `*.db` entered browser profiles,
+   whose Chromium databases are exclusively locked, so the hot copy could hang. backup.sh now follows
+   Hermes's own backup rules inside `~/.hermes` (browser profiles, backups, checkpoints, models,
+   runtimes, installs, tools, telemetry, credential caches and runtime pid/state files left out),
+   copies every SQLite file it keeps with a per-database time budget and a hard limit, and fails with
+   a JSON error rather than hang. Consequence: the Bot Desktop browser's logins are not in backups
+   (Hermes's choice too; `browser_exec` uses throwaway profiles anyway).
+11. **Migrator crash safety:** changes to OpenClaw's files (moves, removals, the archive) happen only
+   after the marker; a run cut short before it is re-run and writes the same Hermes files. A crash
+   after the marker can leave some OpenClaw workspace files unmoved (harmless).
 9. AGENTS.md drops "which reads text and images" about the default model: `MODEL_INPUT` defaults to
    `text` (`C:fleet/config.py:38`) and §10 item 2 sets `supports_vision` from it.

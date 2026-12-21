@@ -295,15 +295,50 @@ class Migrate(unittest.TestCase):
         self.assertIn("already done", r.stdout)
         self.assertEqual(f.tree(f.home), snapshot)
 
-    def test_rerun_after_a_crash_before_the_marker_makes_no_duplicate_jobs(self):
+    def test_rerun_after_a_crash_before_the_marker_loses_nothing_and_duplicates_nothing(self):
         f = self.typical()
+        sources = {n: f.read(f"workspace/{n}") for n in ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md", "AGENTS.md")}
+        r = f.run({"FUGAL_MIGRATE_TEST_CRASH": "before-marker"})
+        self.assertEqual(r.returncode, 1, "a failed run stops the start")
+        self.assertIn("does not start", r.stderr)
+        # Nothing of OpenClaw's was touched yet: the next start runs it again.
+        self.assertFalse(f.exists(".hermes/.fugal-migrated-from-openclaw"))
+        self.assertTrue(f.exists(".openclaw/openclaw.json"))
+        for n, text in sources.items():
+            self.assertEqual(f.read(f"workspace/{n}"), text, n)
+        first = {rel: f.read(rel) for rel in (".hermes/memories/MEMORY.md", ".hermes/memories/USER.md", ".hermes/SOUL.md")}
         self.ok(f.run())
-        # As if the marker had not been written and ~/.openclaw not moved yet.
-        os.remove(f.path(".hermes/.fugal-migrated-from-openclaw"))
-        os.rename(f.path(f".openclaw-archive-{DATE}"), f.oc)
-        self.ok(f.run())
+        # Run 2 wrote exactly what run 1 had: no ".before-migration" copies, no lost entries.
+        for rel, text in first.items():
+            self.assertEqual(f.read(rel), text, rel)
+        self.assertEqual([p for p in f.tree(f.home) if "before-migration" in p], [])
+        mem = f.entries(".hermes/memories/MEMORY.md")
+        joined = "\n".join(mem)
+        self.assertIn("taostats blocks the browser; use taoq", mem)
+        self.assertIn("~/workspace/old-notes/", joined)
+        self.assertIn("Jobs moved from before the upgrade: Daily briefing", joined)
+        self.assertIn("Remind me to stretch", joined)
+        self.assertIn("Time zone: America/New_York", f.entries(".hermes/memories/USER.md"))
+        self.assertIn("dry humour", f.read(".hermes/SOUL.md"))
         self.assertEqual(len(json.loads(f.read(".hermes/cron/jobs.json"))), 4)
         self.assertTrue(f.exists(f".openclaw-archive-{DATE}"))
+        self.assertTrue(f.exists("workspace/old-notes/MEMORY.md"))
+        self.assertFalse(f.exists("workspace/AGENTS.md"))
+
+    def test_many_unknown_jobs_with_long_names_keep_memory_under_the_limit(self):
+        f = self.f
+        f.cron_store([(oc_job(f"Custom reminder number {i} " + "w" * 80, "echo hi"), True) for i in range(200)]
+                     + [(oc_job("Subnet watch", "taoq subnet 70 --watch --text"), True)])
+        f.write("workspace/MEMORY.md", "- a fact worth keeping\n")
+        f.write("workspace/memory/2026-12-01.md", "n")
+        f.write("workspace/AGENTS.md", "# edited rules\n")
+        self.ok(f.run())
+        mem = f.read(".hermes/memories/MEMORY.md")
+        self.assertLessEqual(len(mem), MEMORY_LIMIT)
+        self.assertIn("more (all listed in the migration record)", mem)
+        self.assertIn("a fact worth keeping", mem)
+        self.assertIn("Subnet watch", mem)
+        self.assertEqual(len(f.marker()["jobs"]["not_converted"]), 200)
 
     def test_then_the_seed_completes_the_hermes_home_without_a_new_first_conversation(self):
         f = self.typical()

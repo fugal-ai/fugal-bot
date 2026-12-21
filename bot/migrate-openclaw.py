@@ -124,11 +124,12 @@ def read_text(path):
         return None
 
 
-def write_atomic(path, text, mode=0o600):
+def write_atomic(path, text, mode=0o600, keep_old=True):
     """Write text to path through a temporary file; an existing different file
-    is kept beside it as <name>.before-migration (never lost)."""
+    is kept beside it as <name>.before-migration (never lost), unless
+    keep_old is False (our own marker)."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    old = read_text(path)
+    old = read_text(path) if keep_old else None
     if old is not None and old != text:
         aside = unique(path + ".before-migration")
         os.replace(path, aside)
@@ -149,11 +150,53 @@ def unique(path):
     return f"{path}-{n}"
 
 
-def move_to_old_notes(path):
-    os.makedirs(OLD_NOTES, mode=0o700, exist_ok=True)
-    dest = unique(os.path.join(OLD_NOTES, os.path.basename(path)))
-    os.replace(path, dest)
-    return dest
+# Changes to the OpenClaw files themselves are only planned while the Hermes
+# files are written, and made after the marker: until then every source is
+# where it was, so a run cut short before the marker is simply run again and
+# writes the same files (nothing it wrote the first time is lost).
+MOVES = []
+
+
+def plan_remove(path):
+    MOVES.append(("remove", path, None))
+
+
+def plan_old_notes(path):
+    MOVES.append(("old-notes", path, None))
+
+
+def plan_rename(path, dest):
+    MOVES.append(("rename", path, dest))
+
+
+def apply_moves():
+    for action, path, dest in MOVES:
+        try:
+            if action == "remove":
+                os.remove(path)
+            elif action == "rename":
+                os.replace(path, unique(dest))
+            else:
+                os.makedirs(OLD_NOTES, mode=0o700, exist_ok=True)
+                os.replace(path, unique(os.path.join(OLD_NOTES, os.path.basename(path))))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log(f"could not {action} {path} ({e}); left where it is")
+
+
+def name_list(names, limit=250):
+    """Job names for a memory entry: cleaned, and at most about `limit`
+    characters (each memory entry counts against Hermes's 2200)."""
+    out, used = [], 0
+    for n in names:
+        n = clean(n.replace("\u00a7", " "), 60) or "(no name)"
+        if out and used + len(n) + 2 > limit:
+            break
+        out.append(n)
+        used += len(n) + 2
+    rest = len(names) - len(out)
+    return ", ".join(out) + (f", and {rest} more (all listed in the migration record)" if rest else "")
 
 
 def sha(text):
@@ -393,9 +436,9 @@ def migrate_identity(shipped, report):
         if t is None:
             continue
         if shipped.unedited(name, t):
-            os.remove(p)
+            plan_remove(p)
         else:
-            move_to_old_notes(p)
+            plan_old_notes(p)
 
 
 def migrate_agents_and_bootstrap(shipped, report, pointers):
@@ -404,11 +447,11 @@ def migrate_agents_and_bootstrap(shipped, report, pointers):
     if t is None:
         report["agents"] = "none"
     elif shipped.unedited("AGENTS.md", t):
-        os.remove(p)
+        plan_remove(p)
         report["agents"] = "unedited (replaced by the seed)"
     else:
         dest = unique(os.path.join(WORKSPACE, "AGENTS.openclaw.md"))
-        os.replace(p, dest)
+        plan_rename(p, dest)
         report["agents"] = f"edited (kept as {os.path.basename(dest)})"
         pointers.append(f"Your own house notes from before the upgrade are in ~/workspace/{os.path.basename(dest)}; "
                         "the tool names in it no longer exist, AGENTS.md has the current ones.")
@@ -419,7 +462,7 @@ def migrate_agents_and_bootstrap(shipped, report, pointers):
     elif shipped.unedited("BOOTSTRAP.md", t):
         report["bootstrap"] = "unedited (updated by the seed)"
     else:
-        move_to_old_notes(p)
+        plan_old_notes(p)
         report["bootstrap"] = "edited (moved to old-notes)"
 
 
@@ -439,13 +482,13 @@ def migrate_memory(shipped, report, pointers, jobs_note):
         report["user"] = "unedited or empty (seeded)"
     if user is not None:
         if shipped.unedited("USER.md", user):
-            os.remove(user_p)
+            plan_remove(user_p)
         else:
-            move_to_old_notes(user_p)
+            plan_old_notes(user_p)
             moved = True
     mem_entries = entries_from_markdown(mem) if mem is not None else []
     if mem is not None:
-        move_to_old_notes(mem_p)
+        plan_old_notes(mem_p)
         moved = True
     daily = sorted(f for f in os.listdir(os.path.join(WORKSPACE, "memory"))
                    if f.endswith(".md")) if os.path.isdir(os.path.join(WORKSPACE, "memory")) else []
@@ -458,8 +501,8 @@ def migrate_memory(shipped, report, pointers, jobs_note):
     if moved:
         pointers.insert(0, "Notes from before the upgrade (USER.md, MEMORY.md as they were) are in "
                            "~/workspace/old-notes/: read them when a question may need them.")
-    first = pointers + jobs_note
-    kept, left = fit(mem_entries, MEMORY_LIMIT, first=[e[:MEMORY_LIMIT] for e in first])
+    first, _ = fit(pointers + jobs_note, MEMORY_LIMIT)   # short by construction; never over the limit
+    kept, left = fit(mem_entries, MEMORY_LIMIT, first=first)
     write_atomic(os.path.join(HERMES_HOME, "memories", "MEMORY.md"), ENTRY_DELIMITER.join(kept))
     report["memory"] = f"{len(kept)} entries" + (f", {len(left)} left out (old-notes)" if left else "")
 
@@ -597,14 +640,14 @@ def migrate_jobs(report, tz_hint):
                       "deliver": migrated_job_deliver()}
     notes = []
     if made:
-        notes.append("Jobs moved from before the upgrade: " + ", ".join(made) + ". They have no chat to report to "
+        notes.append("Jobs moved from before the upgrade: " + name_list(made) + ". They have no chat to report to "
                      "yet: the next time the user writes, remove each with cronjob_manage and make it again from "
                      "that chat as AGENTS.md says, then tell the user in one line.")
     if pending:
-        notes.append("Jobs from before the upgrade still to be made again (as AGENTS.md says): " + ", ".join(pending) + ".")
+        notes.append("Jobs from before the upgrade still to be made again (as AGENTS.md says): " + name_list(pending) + ".")
     if unknown:
         notes.append("Jobs from before the upgrade that were not carried over (ask the user whether to make them "
-                     "again): " + ", ".join(unknown) + ".")
+                     "again): " + name_list(unknown) + ".")
     return notes
 
 
@@ -677,16 +720,22 @@ def main():
     archive = unique(os.path.join(HOME, f".openclaw-archive-{today}"))
     report["archive"] = "~/" + os.path.basename(archive)
     report["log"] = LOG
-    # The marker first: a crash between the two leaves ~/.openclaw in place
-    # (harmless) rather than a moved directory and no marker (a "new" bot).
+    if ENV.get("FUGAL_MIGRATE_TEST_CRASH") == "before-marker":   # tests only
+        raise RuntimeError("test crash before the marker")
+    # The marker first, then the moves: a crash in between leaves OpenClaw files
+    # in place (harmless) rather than moved files and no marker (a "new" bot,
+    # or a second run that no longer finds what the first one migrated).
     write_atomic(MARKER, json.dumps(report, indent=1) + "\n")
+    logged = len(LOG)
+    apply_moves()
     try:
         os.rename(OPENCLAW, archive)
     except OSError as e:
         log(f"could not move ~/.openclaw aside ({e}); it stays where it is")
         report["archive"] = f"failed: {e}"
+    if len(LOG) != logged:
         report["log"] = LOG
-        write_atomic(MARKER, json.dumps(report, indent=1) + "\n")
+        write_atomic(MARKER, json.dumps(report, indent=1) + "\n", keep_old=False)
     jobs = report.get("jobs", {})
     print("[fugal-bot] migrated from OpenClaw: " + ", ".join([
         f"soul={report.get('soul')}", f"user={report.get('user')}", f"memory={report.get('memory')}",
