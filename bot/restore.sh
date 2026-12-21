@@ -16,16 +16,23 @@
 #                           encrypted object plus the decrypted archive
 #         BACKUP_OWNER      uid:gid for the restored files when run as root
 #                           (default 1000:1000, the bot's user)
+#         BACKUP_PYTHON     the Python that reads the manifest (default:
+#                           Hermes's /opt/hermes/.venv/bin/python, else python3)
 # stdout: one line of JSON:
-#         {"ok":true,"kind":"cold","created":"...","bytes":N,"sha256":"...","files":N,"seconds":S}
+#         {"ok":true,"kind":"cold","created":"...","bytes":N,"sha256":"...","files":N,"seconds":S,"format":2}
 #         or {"ok":false,"error":"..."} with a non-zero exit status.
 #
 # It refuses to run unless the data directory is empty (holds no files; see
 # not_empty below). With --force it
 # deletes what is there first, but only after the backup has been downloaded,
 # decrypted and checked, so a wrong URL or key never costs the existing data.
-# The archive is unpacked as it is: after the next start OpenClaw's own
-# `doctor --fix` (run by the image at every start) adopts the state.
+#
+# Formats: 2 (this image, Hermes) and 1 (the OpenClaw image). Either is
+# unpacked as it is, and nothing else happens here: a format 1 directory holds
+# ~/.openclaw, and at the next start entrypoint.sh runs migrate-openclaw.py on
+# it before Hermes starts (one code path for a restored and an in-place
+# OpenClaw directory). The OpenClaw image refuses format 2, so a way back to
+# OpenClaw is a format 1 backup taken before the switch.
 #
 # A backup is encrypted to a public key, which proves nothing about who made
 # it. It is the bot's own data directory, so it is exactly as trustworthy as
@@ -38,8 +45,10 @@ DATA=${BACKUP_DATA_DIR:-${HOME:-/home/node}}
 MANIFEST=FUGAL-BOT-BACKUP.json
 T0=$(date +%s%N)
 WORK=
+PY=${BACKUP_PYTHON:-/opt/hermes/.venv/bin/python}
+[ -x "$PY" ] || PY=$(command -v python3 2>/dev/null || true)
 
-json_str() { node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$1"; }
+json_str() { "$PY" -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1"; }
 die() {
   echo "restore: $*" >&2
   printf '{"ok":false,"error":%s}\n' "$(json_str "$*")"
@@ -48,6 +57,11 @@ die() {
 cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; return 0; }
 trap cleanup EXIT
 
+if [ -z "$PY" ]; then
+  echo "restore: no Python in this image" >&2
+  echo '{"ok":false,"error":"no Python in this image"}'
+  exit 1
+fi
 FORCE=0
 IDENTITY=
 for a in "$@"; do
@@ -62,8 +76,13 @@ done
 [ -d "$DATA" ] && [ -w "$DATA" ] || die "the data directory $DATA does not exist or is not writable"
 DATA=$(cd "$DATA" && pwd -P)
 
+# The bot's ports are the same in every layout; 18789 is OpenClaw's gateway
+# (a room halfway through the switch).
+if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:8642/health 2>/dev/null; then
+  die "the bot is running (its agent API answers on 127.0.0.1:8642): stop it before restoring"
+fi
 if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:18789/healthz 2>/dev/null; then
-  die "the bot is running (its gateway answers on 127.0.0.1:18789): stop it before restoring"
+  die "the bot is running (an OpenClaw gateway answers on 127.0.0.1:18789): stop it before restoring"
 fi
 # Empty means: no files. A new disk's lost+found, empty directories, and the
 # three shell start-up files Docker copies from the image into a new named
@@ -111,14 +130,17 @@ if grep -q -v -E '^\./' "$WORK/members" || grep -q -E '(^|/)\.\.(/|$)' "$WORK/me
 fi
 tar -xzf "$WORK/backup.tar.gz" -O "./$MANIFEST" > "$WORK/$MANIFEST" 2> /dev/null \
   || die "this is not a Fugal Bot backup (no $MANIFEST inside)"
-INFO=$(node -e '
-const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-if (m.format !== 1) { console.error("format " + m.format); process.exit(1); }
-if (m.kind !== "hot" && m.kind !== "cold") process.exit(1);
-const created = /^[0-9TZ:.-]{10,40}$/.test(m.created || "") ? m.created : "";
-process.stdout.write(m.kind + " " + (created || "unknown"));' "$WORK/$MANIFEST" 2> /dev/null) \
-  || die "this backup's format is not one this version can restore"
-KIND=${INFO%% *}; CREATED=${INFO#* }
+INFO=$("$PY" -I -c '
+import json, re, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+fmt = m.get("format")
+if type(fmt) is not int or fmt not in (1, 2) or m.get("kind") not in ("hot", "cold"):
+    sys.exit(1)
+created = m.get("created") if isinstance(m.get("created"), str) else ""
+created = created if re.fullmatch(r"[0-9TZ:.+-]{10,40}", created) else "unknown"
+print(m["kind"], fmt, created)' "$WORK/$MANIFEST" 2> /dev/null) \
+  || die "this backup's format is not one this version can restore (it takes formats 1 and 2)"
+read -r KIND FORMAT CREATED <<< "$INFO"
 FILES=$(grep -c -v -E '/$' "$WORK/members" || true)
 
 if [ "$FORCE" = 1 ]; then
@@ -135,5 +157,5 @@ fi
 chmod 700 "$DATA" 2> /dev/null || true
 
 MS=$(( ($(date +%s%N) - T0) / 1000000 ))
-printf '{"ok":true,"kind":"%s","created":%s,"bytes":%s,"sha256":"%s","files":%s,"seconds":%s.%03d}\n' \
-  "$KIND" "$(json_str "$CREATED")" "$BYTES" "$SHA" "${FILES:-0}" "$((MS / 1000))" "$((MS % 1000))"
+printf '{"ok":true,"kind":"%s","created":%s,"bytes":%s,"sha256":"%s","files":%s,"seconds":%s.%03d,"format":%s}\n' \
+  "$KIND" "$(json_str "$CREATED")" "$BYTES" "$SHA" "${FILES:-0}" "$((MS / 1000))" "$((MS % 1000))" "$FORMAT"

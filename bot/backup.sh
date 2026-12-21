@@ -2,13 +2,13 @@
 # One encrypted backup of the bot's data directory, sent to a presigned URL.
 # Nothing here runs on a timer: whoever operates the bot starts it.
 #
-#   backup.sh hot    while the bot runs: OpenClaw's own consistent export
-#                    (`openclaw backup create --verify`: its SQLite databases
-#                    are snapshotted, not copied while being written) for its
-#                    state directory and the workspace, plus the other files
-#                    in the home directory.
+#   backup.sh hot    while the bot runs: every SQLite database under ~/.hermes
+#                    (*.db: state.db, shared-state.db, response_store.db, ...)
+#                    is copied with SQLite's online backup API (a consistent
+#                    snapshot, not a copy of a file being written), plus a tar
+#                    of the rest of the home directory around them.
 #   backup.sh cold   with the bot stopped: a plain tar of the home directory.
-#                    Refuses to run while the gateway answers.
+#                    Refuses to run while the bot answers.
 #
 # stdin:  ONE line, a presigned HTTPS PUT URL. It is never printed, logged or
 #         put on a command line (curl reads it from a private config file).
@@ -16,38 +16,51 @@
 #                                separated by commas or spaces. The matching
 #                                private key is never in this container.
 #         BACKUP_DATA_DIR        what to back up (default: $HOME, /home/node)
-#         BACKUP_TMPDIR          scratch space (default: $TMPDIR or /tmp); a
-#                                hot backup needs about twice the size of the
-#                                data it covers, a cold one the size of the
-#                                compressed archive
+#         BACKUP_TMPDIR          scratch space (default: $TMPDIR or /tmp): the
+#                                database copies plus the compressed archive
 #         BACKUP_UPLOAD_TIMEOUT  seconds allowed for the upload (default 900)
+#         BACKUP_PYTHON          the Python with sqlite3 (default: Hermes's
+#                                /opt/hermes/.venv/bin/python, else python3)
 # stdout: one line of JSON:
-#         {"ok":true,"kind":"hot","format":1,"bytes":N,"sha256":"...","seconds":S,"openclaw":"..."}
+#         {"ok":true,"kind":"hot","format":2,"bytes":N,"sha256":"...","seconds":S,"agent":"hermes","version":"..."}
 #         (bytes and sha256 describe the encrypted object that was uploaded),
 #         or {"ok":false,"error":"..."} with a non-zero exit status and the
-#         same message on stderr.
+#         same message on stderr. The controller reads only the exit status
+#         and the uploaded object.
 #
 # The object is a gzip-compressed tar encrypted with age. Inside, paths are
-# relative to the home directory (./.openclaw/..., ./workspace/...), plus one
-# extra member, ./FUGAL-BOT-BACKUP.json. restore.sh puts it back.
+# relative to the home directory (./.hermes/..., ./workspace/...), plus one
+# extra member, ./FUGAL-BOT-BACKUP.json:
+#   {"format": 2, "kind": "hot"|"cold", "created": "...", "agent": "hermes", "hermes": "<version>"|null}
+# restore.sh puts it back. Format 1 was the OpenClaw image's; restore.sh still
+# takes it (the migrator converts it at the next start).
 #
 # Left out, because they are caches or are made again at start (the list is
-# below): browser caches, ~/.cache, ~/.npm, OpenClaw's tmp/, logs/, generated
-# skill index and private update captures, the VNC password, lock files.
+# below): ~/.cache, ~/.npm, Hermes's cache/ (its throwaway browser profiles
+# live there), logs/, pending/ and lock files, the Bot Desktop browser's
+# caches, the VNC password, and an archived OpenClaw directory
+# (~/.openclaw-archive-YYYYMMDD) once it is more than 30 days old.
 # Never in a backup because they are not in the bot's home directory at all:
-# the model proxy's usage counters, the proxy's TLS state, TUNNEL_URL.txt, and
-# every secret that lives only in the environment.
+# the sign-in token (/run/hermes-auth), the model proxy's usage counters, the
+# proxy's TLS state, TUNNEL_URL.txt, and every secret that lives only in the
+# environment.
 set -euo pipefail
 umask 077
 
 KIND=${1:-}
 DATA=${BACKUP_DATA_DIR:-${HOME:-/home/node}}
-FORMAT=1
+FORMAT=2
 MANIFEST=FUGAL-BOT-BACKUP.json
+# Database copies are staged under this name and renamed back to their own
+# path inside the archive (tar --transform), so the live files can be left out
+# by name and their consistent copies put in, in one pass.
+STAGED=.fugal-backup-staged
 T0=$(date +%s%N)
 WORK=
+PY=${BACKUP_PYTHON:-/opt/hermes/.venv/bin/python}
+[ -x "$PY" ] || PY=$(command -v python3 2>/dev/null || true)
 
-json_str() { node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$1"; }
+json_str() { "$PY" -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1"; }
 die() {
   echo "backup: $*" >&2
   printf '{"ok":false,"error":%s}\n' "$(json_str "$*")"
@@ -56,13 +69,21 @@ die() {
 cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; return 0; }
 trap cleanup EXIT
 
+if [ -z "$PY" ]; then
+  echo "backup: no Python in this image" >&2
+  echo '{"ok":false,"error":"no Python in this image"}'
+  exit 1
+fi
 case "$KIND" in hot|cold) ;; *) die "usage: backup.sh hot|cold  (with a presigned PUT URL on stdin)" ;; esac
 [ -d "$DATA" ] || die "the data directory $DATA does not exist"
 DATA=$(cd "$DATA" && pwd -P)
 # "The directory exists" proves nothing: Docker creates a missing bind-mount
 # source as an empty directory. An empty archive must never be reported as a
-# backup, so the directory has to hold a bot's state.
-[ -s "$DATA/.openclaw/openclaw.json" ] || die "$DATA does not hold a bot's data (no .openclaw/openclaw.json): nothing to back up"
+# backup, so the directory has to hold a bot's state: Hermes's config, or an
+# OpenClaw data directory that was restored and not started (migrated) yet.
+if [ ! -s "$DATA/.hermes/config.yaml" ] && [ ! -s "$DATA/.openclaw/openclaw.json" ]; then
+  die "$DATA does not hold a bot's data (no .hermes/config.yaml): nothing to back up"
+fi
 
 RECIPIENTS=()
 for r in $(printf '%s' "${BACKUP_AGE_RECIPIENT:-}" | tr ',' ' '); do
@@ -81,6 +102,20 @@ else
 fi
 [[ "$URL" =~ $url_re ]] && [ "${#URL}" -le 8192 ] || die "stdin must hold one presigned https:// PUT URL"
 
+# Whether the bot is running. The ports are the same in every layout
+# (loopback in the bot's container, or the one network namespace all services
+# share). 18789 is OpenClaw's gateway: a room halfway through the switch.
+bot_answers() {
+  if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:8642/health 2>/dev/null; then
+    echo "its agent API answers on 127.0.0.1:8642"; return 0
+  fi
+  if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:18789/healthz 2>/dev/null; then
+    echo "an OpenClaw gateway answers on 127.0.0.1:18789"; return 0
+  fi
+  return 1
+}
+
+[ ! -e "$DATA/$STAGED" ] || die "$DATA holds $STAGED, a name this script needs for itself; move it away first"
 WORK=$(mktemp -d "${BACKUP_TMPDIR:-${TMPDIR:-/tmp}}/fugal-bot-backup.XXXXXXXX") || die "cannot create a scratch directory"
 
 # Caches and things that are made again at start. These are tar member names,
@@ -89,109 +124,130 @@ cat > "$WORK/excludes" <<'EOF'
 ./.cache
 ./.npm
 ./.vnc
-./.openclaw.update-captures
+./.hermes/cache
+./.hermes/logs
+./.hermes/pending
+./.hermes/*.lock
 ./.openclaw/tmp
 ./.openclaw/logs
 ./.openclaw/plugin-skills
 ./.openclaw/*.tmp-*
-./.openclaw/browser/*/Cache
-./.openclaw/browser/*/Code Cache
-./.openclaw/browser/*/GPUCache
-./.openclaw/browser/*/GPUPersistentCache
-./.openclaw/browser/*/DawnWebGPUCache
-./.openclaw/browser/*/DawnGraphiteCache
-./.openclaw/browser/*/GrShaderCache
-./.openclaw/browser/*/GraphiteDawnCache
-./.openclaw/browser/*/ShaderCache
-./.openclaw/browser/*/Service Worker/CacheStorage
-./.openclaw/browser/*/Service Worker/ScriptCache
-./.openclaw/browser/*/component_crx_cache
-./.openclaw/browser/*/extensions_crx_cache
-./.openclaw/browser/*/OptimizationGuideModelsManifest
-./.openclaw/browser/*/optimization_guide_model_store
-./.openclaw/browser/*/Safe Browsing
-./.openclaw/browser/*/Crashpad
-./.openclaw/browser/*/BrowserMetrics*
-./.openclaw/browser/*/Singleton*
 EOF
-
-OPENCLAW_VERSION=$(node -e 'try{process.stdout.write(require("/app/package.json").version)}catch{}' 2>/dev/null || true)
-node -e '
-const [file, kind, format, version] = process.argv.slice(1);
-require("fs").writeFileSync(file, JSON.stringify({
-  format: Number(format), kind, created: new Date().toISOString(), openclaw: version || null,
-}) + "\n");' "$WORK/$MANIFEST" "$KIND" "$FORMAT" "$OPENCLAW_VERSION"
-
-MEMBERS=(-C "$WORK" "./$MANIFEST")
-TAR_LIVE=()
-if [ "$KIND" = cold ]; then
-  # A copy of SQLite files that are being written is not a backup. The
-  # gateway's port is the same in every layout (loopback in the bot's
-  # container, or the one network namespace all services share).
-  if curl -q -s -o /dev/null --max-time 3 http://127.0.0.1:18789/healthz 2>/dev/null; then
-    die "the bot is running (its gateway answers on 127.0.0.1:18789): stop it first, or take a hot backup"
+# Chromium's caches inside a browser profile (user-data-dir). Hermes's
+# throwaway profiles are under .hermes/cache (left out above).
+# VERIFY-SPIKE: the Bot Desktop's persistent profile is
+# $HERMES_HOME/bot-desktop/browser-profile (H:browser/desktop_profile.py:25-31,
+# H:bots/desktop/runtime.py:76-77); confirm in a room which profile browser_exec
+# actually keeps on disk. A wrong path here only makes the backup bigger.
+for root in ./.hermes/bot-desktop/browser-profile './.openclaw/browser/*' './.openclaw-archive-*/browser/*'; do
+  for c in Cache 'Code Cache' GPUCache GPUPersistentCache DawnWebGPUCache DawnGraphiteCache GrShaderCache \
+      GraphiteDawnCache ShaderCache 'Service Worker/CacheStorage' 'Service Worker/ScriptCache' \
+      component_crx_cache extensions_crx_cache OptimizationGuideModelsManifest optimization_guide_model_store \
+      'Safe Browsing' Crashpad 'BrowserMetrics*' 'Singleton*'; do
+    printf '%s/%s\n%s/*/%s\n' "$root" "$c" "$root" "$c" >> "$WORK/excludes"
+  done
+done
+# The OpenClaw directory the migrator set aside: kept in backups for 30 days
+# (a way back that does not need the R2 object), then left out.
+CUTOFF=$(date -u -d '30 days ago' +%Y%m%d)
+for d in "$DATA"/.openclaw-archive-*; do
+  [ -d "$d" ] || continue
+  name=${d##*/}
+  day=${name#.openclaw-archive-}; day=${day:0:8}
+  if [[ "$day" =~ ^[0-9]{8}$ ]] && [ "$day" -lt "$CUTOFF" ]; then
+    printf './%s\n' "$name" >> "$WORK/excludes"
   fi
-  MEMBERS+=(-C "$DATA" .)
-else
-  [ -f /app/openclaw.mjs ] || die "a hot backup needs OpenClaw (/app/openclaw.mjs); take a cold one instead"
-  mkdir "$WORK/oc" "$WORK/stage"
-  # Its stderr may carry a warning that the outcome could not be recorded with
-  # the running gateway (this CLI has no login there). That is harmless.
-  if ! (cd "$WORK/oc" && node /app/openclaw.mjs backup create --output "$WORK/oc" --verify --json) \
-      > "$WORK/oc.json" 2> "$WORK/oc.err"; then
-    die "openclaw backup create failed: $(tail -c 400 "$WORK/oc.err" | tr '\n' ' ')"
-  fi
-  # Line 1: the archive. Then one line per archived asset: <path relative to
-  # the data directory> TAB <path in the archive> TAB <components to strip>.
-  node -e '
-const fs = require("fs"), path = require("path");
-const [jsonFile, home] = process.argv.slice(1);
-const raw = fs.readFileSync(jsonFile, "utf8");
-const r = JSON.parse(raw.slice(raw.indexOf("{")));
-if (r.verified !== true) { console.error("OpenClaw did not verify the archive"); process.exit(1); }
-const out = [r.archivePath];
-for (const a of r.assets || []) {
-  const rel = path.relative(home, fs.realpathSync(a.sourcePath));
-  // Each asset must be one top-level entry of the data directory (the state
-  // directory, the workspace): the rest of that directory is copied around them.
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || /[\/\t\n]/.test(rel) || /[\t\n]/.test(a.archivePath)) {
-    console.error(`OpenClaw archived ${a.sourcePath}, which is not a top-level entry of ${home}`); process.exit(1);
-  }
-  out.push([rel, a.archivePath, a.archivePath.split("/").length].join("\t"));
+done
+
+# VERIFY-SPIKE: Hermes's image writes /etc/hermes/image-provenance.json with
+# the pyproject version (H:Dockerfile:455-460); check it reads 1.0.4 in the
+# pinned image (the source tree says 0.0.0 outside CI). Missing: null.
+hermes_version() {
+  "$PY" -I -c 'import json; print(json.load(open("/etc/hermes/image-provenance.json"))["version"])' 2>/dev/null || true
 }
-if (out.length < 2) { console.error("the archive holds no assets"); process.exit(1); }
-console.log(out.join("\n"));' "$WORK/oc.json" "$DATA" > "$WORK/assets" 2> "$WORK/assets.err" \
-    || die "could not use OpenClaw's backup result: $(tr '\n' ' ' < "$WORK/assets.err")"
-  ARCHIVE=$(head -1 "$WORK/assets")
-  [ -f "$ARCHIVE" ] || die "OpenClaw reported an archive that is not there"
-  STAGED=()
-  while IFS=$'\t' read -r rel member strip; do
-    mkdir -p "$WORK/stage/$rel"
-    tar -xzf "$ARCHIVE" -C "$WORK/stage/$rel" --strip-components="$strip" "$member" 2> "$WORK/untar.err" \
-      || die "could not unpack OpenClaw's archive ($rel): $(tail -c 300 "$WORK/untar.err" | tr '\n' ' ')"
-    STAGED+=("./${rel%%/*}")
-  done < <(tail -n +2 "$WORK/assets")
-  rm -f "$ARCHIVE"
-  mapfile -t STAGED < <(printf '%s\n' "${STAGED[@]}" | sort -u)
-  # The rest of the home directory (plain files: the desktop, dotfiles, things
-  # the agent installed): every top-level entry OpenClaw's export did not cover.
-  REST=()
-  while IFS= read -r -d '' entry; do
-    name="./${entry#"$DATA"/}"
-    covered=0
-    for s in "${STAGED[@]}"; do [ "$name" = "$s" ] && covered=1; done
-    [ "$covered" = 1 ] || REST+=("$name")
-  done < <(find "$DATA" -mindepth 1 -maxdepth 1 -print0 | sort -z)
-  MEMBERS+=(-C "$WORK/stage" "${STAGED[@]}")
-  [ "${#REST[@]}" -eq 0 ] || MEMBERS+=(-C "$DATA" "${REST[@]}")
-  # Those plain files belong to a running bot: one may change or vanish while
-  # it is read. Not an error here; it is one for a stopped bot.
-  TAR_LIVE=(--ignore-failed-read --warning=no-file-changed --warning=no-file-removed)
+HERMES_VERSION=$(hermes_version)
+"$PY" -I -c '
+import datetime, json, sys
+file, kind, fmt, version = sys.argv[1:]
+created = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+with open(file, "w") as f:
+    f.write(json.dumps({"format": int(fmt), "kind": kind, "created": created,
+                        "agent": "hermes", "hermes": version or None}) + "\n")' \
+  "$WORK/$MANIFEST" "$KIND" "$FORMAT" "$HERMES_VERSION"
+
+MEMBERS=(-C "$WORK" "./$MANIFEST" -C "$DATA" .)
+TAR_LIVE=()
+TRANSFORM=()
+if [ "$KIND" = cold ]; then
+  # A copy of SQLite files that are being written is not a backup.
+  if why=$(bot_answers); then
+    die "the bot is running ($why): stop it first, or take a hot backup"
+  fi
+else
+  mkdir -p "$WORK/stage/$STAGED"
+  # One consistent copy per database, checked with SQLite's quick_check.
+  # Writes the member names to stage and the live names to leave out
+  # (the database and its -wal, -shm and -journal files).
+  "$PY" -I - "$DATA" "$WORK/stage/$STAGED" "$WORK/staged" "$WORK/excludes-live" 2> "$WORK/db.err" <<'PY' \
+    || die "could not copy the databases: $(tail -c 400 "$WORK/db.err" | tr '\n' ' ')"
+import os, sqlite3, sys, urllib.parse
+data, stage, staged_list, live_list = sys.argv[1:]
+root = os.path.join(data, ".hermes")
+SKIP_TOP = {"cache", "logs", "pending"}   # left out of the backup anyway
+GLOB = str.maketrans({"[": "[[]", "*": "[*]", "?": "[?]"})
+staged, live = [], []
+for dirpath, dirnames, filenames in os.walk(root):
+    if dirpath == root:
+        dirnames[:] = [d for d in dirnames if d not in SKIP_TOP]
+    dirnames.sort()
+    for name in sorted(filenames):
+        if not name.endswith(".db"):
+            continue
+        src = os.path.join(dirpath, name)
+        rel = os.path.relpath(src, data)
+        # A name tar's pattern or list syntax cannot carry is copied as a plain file.
+        if any(c in rel for c in "\n\\") or os.path.islink(src) or not os.path.isfile(src):
+            continue
+        with open(src, "rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                continue   # empty or not SQLite: a plain file
+        dst = os.path.join(stage, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        s = sqlite3.connect("file:" + urllib.parse.quote(src) + "?mode=ro", uri=True, timeout=60)
+        try:
+            d = sqlite3.connect(dst)
+            try:
+                s.backup(d)
+                check = d.execute("PRAGMA quick_check").fetchone()[0]
+            finally:
+                d.close()
+        finally:
+            s.close()
+        if check != "ok":
+            sys.exit(f"{rel}: the copy failed SQLite's quick_check ({check})")
+        os.chmod(dst, os.stat(src).st_mode & 0o777)
+        staged.append(f"./{os.path.basename(stage)}/{rel}")
+        pat = "./" + rel.translate(GLOB)
+        live += [pat, pat + "-wal", pat + "-shm", pat + "-journal"]
+with open(staged_list, "w") as f:
+    f.writelines(m + "\n" for m in staged)
+with open(live_list, "w") as f:
+    f.writelines(p + "\n" for p in live)
+PY
+  if [ -s "$WORK/staged" ]; then
+    MEMBERS+=(-C "$WORK/stage" --verbatim-files-from -T "$WORK/staged")
+    TRANSFORM=(--transform "s,^\./$STAGED/,./,")
+  fi
+  # The rest belongs to a running bot: a file may change or vanish while it is
+  # read. Not an error here; it is one for a stopped bot.
+  TAR_LIVE=(--exclude-from="$WORK/excludes-live" --ignore-failed-read --warning=no-file-changed --warning=no-file-removed)
 fi
 
 set +e
+# Exclusion matches the names as read, before --transform: the live databases
+# are left out, their copies (under $STAGED) go in under the same names.
 tar -cf - --anchored --wildcards --wildcards-match-slash --exclude-from="$WORK/excludes" \
-    "${TAR_LIVE[@]}" "${MEMBERS[@]}" 2> "$WORK/tar.err" \
+    "${TAR_LIVE[@]}" "${TRANSFORM[@]}" "${MEMBERS[@]}" 2> "$WORK/tar.err" \
   | gzip -6 \
   | age "${RECIPIENTS[@]}" -o "$WORK/backup.tar.age" 2> "$WORK/age.err"
 STATUS=("${PIPESTATUS[@]}")
@@ -223,5 +279,6 @@ URL=; rm -f "$WORK/curl.cfg"
 case "$HTTP" in 2??) ;; *) die "upload refused: HTTP $HTTP (an expired or mismatched presigned URL answers 403)" ;; esac
 
 MS=$(( ($(date +%s%N) - T0) / 1000000 ))
-printf '{"ok":true,"kind":"%s","format":%s,"bytes":%s,"sha256":"%s","seconds":%s.%03d,"openclaw":%s}\n' \
-  "$KIND" "$FORMAT" "$BYTES" "$SHA" "$((MS / 1000))" "$((MS % 1000))" "$(json_str "$OPENCLAW_VERSION")"
+printf '{"ok":true,"kind":"%s","format":%s,"bytes":%s,"sha256":"%s","seconds":%s.%03d,"agent":"hermes","version":%s}\n' \
+  "$KIND" "$FORMAT" "$BYTES" "$SHA" "$((MS / 1000))" "$((MS % 1000))" \
+  "$(if [ -n "$HERMES_VERSION" ]; then json_str "$HERMES_VERSION"; else echo null; fi)"
