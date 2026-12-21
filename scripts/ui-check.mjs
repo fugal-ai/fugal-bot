@@ -94,6 +94,7 @@ const look = (view) => view.evaluate(({ COMPOSER, SPLASH }) => {
   const hit = r && r.width > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
   return {
     path: location.pathname,
+    routed: location.hash.startsWith("#/"),
     title: document.title,
     password: !!document.querySelector('input[type="password"]'),
     splash: !!(splash && splash.getBoundingClientRect().width > 0),
@@ -106,7 +107,9 @@ const look = (view) => view.evaluate(({ COMPOSER, SPLASH }) => {
 // Wait for the chat to be usable; report login and onboarding on the way.
 async function webappChecks(page, view, label) {
   let v = await look(view);
-  for (const t0 = Date.now(); !(v.composer && v.composerFree) && Date.now() - t0 < 90000;) {
+  // Also wait for the Webapp's router (its "#/" route): the composer can show a moment before, and
+  // an Enter pressed then sends nothing (flake room).
+  for (const t0 = Date.now(); !(v.composer && v.composerFree && v.routed) && Date.now() - t0 < 90000;) {
     if (v.path && v.path.startsWith("/login")) break;
     await page.waitForTimeout(1500);
     v = await look(view);
@@ -185,6 +188,17 @@ const postToken = (page, next) => page.evaluate(({ action, token, next }) => {
   f.elements.namedItem("token").value = token; f.elements.namedItem("next").value = next;
   f.submit();
 }, { action: `${BOT}/_gate/sso`, token: mintToken(), next });
+
+// Post a fresh token into a frame that already shows the bot, and wait until the frame holds the
+// new page. Until the navigation commits, the old page still shows a usable composer: a check that
+// looks at once finds it, types into the page being replaced, and the keys land in the new Webapp
+// while it is still starting, so Enter sends nothing (flake room: the composer was found 23 ms after
+// the post, on the old page; the message stayed unsent in the new page's composer).
+async function repostToken(page, view, next) {
+  await view.evaluate(() => { window.__fugalOldPage = true; }).catch(() => {});
+  await postToken(page, next);
+  await view.waitForFunction(() => !window.__fugalOldPage && document.readyState !== "loading", null, { timeout: 30000, polling: 100 });
+}
 
 async function openFramed(context, page) {
   await page.addInitScript(() => {
@@ -361,7 +375,7 @@ async function main() {
     // proxy drops Cookie on the Hermes routes, so the injected token still applies.
     const host = SSO ? BOT : BASE;
     await context.addCookies(STALE.map((name) => ({ name, value: "stale-from-an-old-session", url: host })));
-    if (SSO) await postToken(page, "/");
+    if (SSO) await repostToken(page, view, "/");
     else await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
     if (await webappChecks(page, view, "stale-cookie")) {
       const reply = await chatRoundTrip(page, view, MESSAGE);
@@ -375,7 +389,7 @@ async function main() {
     }
 
     // The desktop page: noVNC connects on its own (the VNC password is in the URL fragment).
-    if (SSO) await postToken(page, "/desktop/");   // a fresh token with next=/desktop/, as the site does
+    if (SSO) await repostToken(page, view, "/desktop/");   // a fresh token with next=/desktop/, as the site does
     else await page.goto(`${BASE}/desktop/`, { waitUntil: "domcontentloaded" });
     const vncLook = () => view.evaluate(() => ({
       url: location.pathname,
